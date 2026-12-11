@@ -32,11 +32,9 @@ public struct ArchiveScan: Sendable, Hashable {
         try? FileManager.default.removeItem(at: root)
     }
 
-    /// `extracted` is what `ArchiveExtractor.extract` returned for `folder`; `paths` are the entries extracted.
-    /// Several top items come out inside a folder named after the archive.
-    public init(archive: URL, folder: URL, extracted: URL, paths: [String]) {
-        let tops = Set(paths.compactMap { $0.split(separator: "/").first.map(String.init) }.filter { $0 != ".DS_Store" })
-        self.init(archive: archive, folder: folder, wrapper: tops.count > 1 ? extracted.lastPathComponent : nil)
+    /// `extracted` is the folder `ArchiveExtractor.extract` made inside `folder`, named after the archive.
+    public init(archive: URL, folder: URL, extracted: URL) {
+        self.init(archive: archive, folder: folder, wrapper: extracted.lastPathComponent)
     }
 
     /// The path inside the archive for a temp path, or nil when it isn't one of ours.

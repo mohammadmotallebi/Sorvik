@@ -30,10 +30,8 @@ import Testing
         let plain = ArchiveScan(archive: URL(fileURLWithPath: "/a/Photos.zip"), folder: folder)
         #expect(plain.insidePath("/tmp/scan-x/Photos/a/b.jpg") == "Photos/a/b.jpg")
 
-        let one = ArchiveScan(archive: URL(fileURLWithPath: "/a/P.zip"), folder: folder, extracted: folder.appendingPathComponent("Photos"), paths: ["Photos/", "Photos/a.jpg"])
-        #expect(one.wrapper == nil)
-        let several = ArchiveScan(archive: URL(fileURLWithPath: "/a/P.zip"), folder: folder, extracted: folder.appendingPathComponent("P"), paths: ["a.jpg", "b/c.jpg"])
-        #expect(several.wrapper == "P")
+        let made = ArchiveScan(archive: URL(fileURLWithPath: "/a/P.zip"), folder: folder, extracted: folder.appendingPathComponent("P"))
+        #expect(made.wrapper == "P")
     }
 
     /// The whole path: extract picked files to a temp folder, scan, point results at the archive, delete the copies.
@@ -49,8 +47,8 @@ import Testing
         let picked = several ? ["Stuff/bad.txt", "Stuff/good.txt"] : ["Stuff/other/bad2.txt"]
 
         let folder = try ArchiveScan.makeFolder()
-        let extracted = try await ArchiveExtractor().extract(listing, into: folder, only: picked)
-        let scan = ArchiveScan(archive: archive, folder: folder, extracted: extracted, paths: picked)
+        let extracted = try await ArchiveExtractor().extract(listing, into: folder, only: picked).url
+        let scan = ArchiveScan(archive: archive, folder: folder, extracted: extracted)
         var session = await ScanCoordinator(engines: [FakeEngine()], settings: ScanSettings(), logger: logger).run(targets: [.path(extracted)]) { _ in }
         #expect(session.itemsScanned == picked.count, "only the picked files are scanned")
         scan.apply(to: &session)

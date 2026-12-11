@@ -240,6 +240,8 @@ public enum ArchiveWarning: Sendable, Equatable {
     case bomb(expanded: Int64, ratio: Int)
     case runnable(count: Int, examples: [String])
     case encryptedNeeds7Zip
+    /// Part of the archive couldn't be read; the list shows what could.
+    case damaged
     /// The scan before extracting can't see inside, so Sorvik scans the files right after.
     case scannedAfterExtract(password: Bool, format: String)
 
@@ -257,6 +259,8 @@ public enum ArchiveWarning: Sendable, Equatable {
             password
                 ? "Has a password, so virus scanners can't look inside before extracting. Sorvik scans the files right after extracting."
                 : "Virus scanners can't look inside \(format) files. Sorvik scans the files right after extracting."
+        case .damaged:
+            "This archive is damaged. Some files may be missing from the list. Sorvik will extract as much as it can."
         case .encryptedNeeds7Zip:
             "This archive has a password. macOS's own tools can't open password-protected 7z or RAR files. Install 7-Zip with Homebrew: brew install sevenzip"
         }
@@ -264,7 +268,7 @@ public enum ArchiveWarning: Sendable, Equatable {
 
     public var isSerious: Bool {
         switch self {
-        case .runnable, .scannedAfterExtract: false
+        case .runnable, .scannedAfterExtract, .damaged: false
         default: true
         }
     }
@@ -278,6 +282,8 @@ public struct ArchiveListing: Sendable {
     public var encrypted: Bool
     /// False for formats that don't record sizes up front (Apple Archive, single compressed files).
     public var sizesKnown: Bool
+    /// Reading stopped partway; `entries` holds what could be read.
+    public var damaged = false
 
     public var files: [ArchiveEntry] { entries.filter { $0.kind != .folder } }
     public var expandedSize: Int64 { entries.reduce(0) { $0 + ($1.kind == .file ? $1.size : 0) } }
@@ -299,6 +305,7 @@ public struct ArchiveListing: Sendable {
 
     public var warnings: [ArchiveWarning] {
         var list: [ArchiveWarning] = []
+        if damaged { list.append(.damaged) }
         if needsScanAfterExtract { list.append(.scannedAfterExtract(password: encrypted, format: format.title)) }
         let unsafe = entries.filter(\.isUnsafe).count
         if unsafe > 0 { list.append(.unsafePaths(unsafe)) }
@@ -377,10 +384,11 @@ public struct ArchiveReader: Sendable {
                 listing.encrypted = true
                 return listing
             }
-            guard result.exitCode == 0 else { throw ArchiveError.failed(Self.reason(text) ?? "Couldn't read the archive.") }
             let parsed = Self.parseSevenZip(result.stdout)
+            guard result.exitCode == 0 || !parsed.entries.isEmpty else { throw ArchiveError.failed(Self.reason(text) ?? "Couldn't read the archive.") }
             listing.entries = parsed.entries
             listing.encrypted = parsed.encrypted
+            listing.damaged = result.exitCode != 0
             return listing
         }
         // A dummy password stops bsdtar from asking for one forever; names are readable without it.
@@ -392,7 +400,13 @@ public struct ArchiveReader: Sendable {
                 listing.entries = Self.parseBsdtar(result.stdout)
                 return listing
             }
-            throw ArchiveError.failed(Self.reason(result.stderr) ?? "Couldn't read the archive.")
+            // a damaged archive still lists everything before the damage
+            let partial = Self.parseBsdtar(result.stdout)
+            guard !partial.isEmpty else { throw ArchiveError.failed(Self.reason(result.stderr) ?? "Couldn't read the archive.") }
+            listing.entries = partial
+            listing.damaged = true
+            if format == .zip { listing.encrypted = ZipInspector.isEncrypted(url) }
+            return listing
         }
         listing.entries = Self.parseBsdtar(result.stdout)
         if format == .zip { listing.encrypted = ZipInspector.isEncrypted(url) }
@@ -516,11 +530,12 @@ public struct ArchiveExtractor: Sendable {
 
     public init(tools: ArchiveTools = .find()) { self.tools = tools }
 
-    /// Extracts next to the archive (or into `parent`) and returns the new folder or file.
-    /// One top-level item comes out as is; several go into a folder named after the archive.
+    /// Extracts into a new folder named after the archive, next to it (or in `parent`).
+    /// The folder is made first and files land in it as they come out. A broken entry doesn't stop
+    /// the rest: whatever came out is kept and the broken ones are listed in `failed`.
     /// `only` picks entries (paths as listed); nil means everything.
     public func extract(_ listing: ArchiveListing, into parent: URL? = nil, only: [String]? = nil, password: String? = nil,
-                        progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> URL {
+                        progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> ArchiveExtraction {
         let format = listing.format
         if let tool = format.requiredTool, !tools.has(tool) { throw ArchiveError.needsTool(tool.rawValue) }
         let usesSevenZip = tools.sevenZip != nil && (format == .sevenZip || format == .rar)
@@ -530,64 +545,102 @@ public struct ArchiveExtractor: Sendable {
         }
         let parent = parent ?? listing.url.deletingLastPathComponent()
         let fm = FileManager.default
-        if listing.sizesKnown, let free = Self.freeSpace(parent), listing.expandedSize > free {
-            throw ArchiveError.notEnoughSpace(needed: listing.expandedSize, free: free)
+        if listing.sizesKnown, let free = Self.freeSpace(parent), Self.expectedBytes(listing, only: only) > free {
+            throw ArchiveError.notEnoughSpace(needed: Self.expectedBytes(listing, only: only), free: free)
         }
 
-        let staging = parent.appendingPathComponent(".Sorvik-extract-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
-        defer { try? fm.removeItem(at: staging) }
+        let folder = Self.unique(parent.appendingPathComponent(ArchiveFormat.baseName(listing.url), isDirectory: true))
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        // removed on cancel, wrong password or when nothing came out
+        var keep = false
+        defer { if !keep { try? fm.removeItem(at: folder) } }
 
-        let total = Double(max(1, only?.count ?? listing.entries.count))
-        let counter = LineCounter()
         let env = tools.environment
         // tools report per file (or not at all), so one big file would stall the bar; bytes on disk keep it moving
         let bar = ProgressBar(progress)
         let progress: @Sendable (Double) -> Void = { bar.report($0) }
         let expected = listing.sizesKnown ? Self.expectedBytes(listing, only: only) : 0
-        let watcher = expected > 0 ? Self.watchBytes(in: staging, expected: expected, report: progress) : nil
+        let watcher = expected > 0 ? Self.watchBytes(in: folder, expected: expected, report: progress) : nil
         defer { watcher?.cancel() }
-        let result: ProcessResult
+
+        var failed = Set<String>()
+        var trouble = ""
         switch format {
         case .gzip, .bzip2, .xz, .zstd:
-            let out = staging.appendingPathComponent(ArchiveFormat.baseName(listing.url))
-            result = try await Self.decompressSingle(format, listing.url, to: out, tools: tools)
+            let out = folder.appendingPathComponent(ArchiveFormat.baseName(listing.url))
+            let result = try await Self.decompressSingle(format, listing.url, to: out, tools: tools)
+            try Self.check(result, format: format, usesSevenZip: false, staging: folder, picked: false)
         case .appleArchive:
-            result = try await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/aa"), ["extract", "-i", listing.url.path, "-d", staging.path])
+            let result = try await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/aa"), ["extract", "-i", listing.url.path, "-d", folder.path])
+            try Self.check(result, format: format, usesSevenZip: false, staging: folder, picked: false)
         default:
+            let wanted = Self.wanted(listing, only: only)
             if usesSevenZip, let sevenZip = tools.sevenZip {
-                result = try await ProcessRunner.run(sevenZip, ["x", listing.url.path, "-o" + staging.path, "-p" + (password ?? ""), "-y", "-bsp1", "-bso0", "-bse1"]
+                // 7-Zip goes on past broken files by itself
+                let result = try await ProcessRunner.run(sevenZip, ["x", listing.url.path, "-o" + folder.path, "-p" + (password ?? ""), "-y", "-bsp1", "-bso0", "-bse1"]
                     + (only ?? []), collectStdout: true, environment: env, mergeStderr: true) { line in
                     if let percent = line.firstMatch(of: #/(\d+)%/#).flatMap({ Double($0.1) }) { progress(percent / 100) }
                 }
+                try Self.checkPassword(result)
+                if result.exitCode != 0 {
+                    trouble = result.stdout + result.stderr
+                    failed = Self.sevenZipFailures(trouble, known: Set(wanted.map(\.archivePath)))
+                }
             } else {
-                // A wrong or dummy password fails cleanly; no password at all makes bsdtar ask forever.
-                var args = ["-xvf", listing.url.path, "-C", staging.path, "--passphrase", password.flatMap { $0.isEmpty ? nil : $0 } ?? "-"]
+                (failed, trouble) = try await extractWithBsdtar(listing, into: folder, only: only, wanted: wanted, password: password, progress: progress)
+            }
+            if !trouble.isEmpty { failed.formUnion(Self.incomplete(wanted, in: folder)) }
+            for name in failed { try? fm.removeItem(at: folder.appendingPathComponent(name)) }
+        }
+        watcher?.cancel()
+        progress(1)
+
+        let items = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.lastPathComponent != ".DS_Store" }
+        guard !items.isEmpty else {
+            throw ArchiveError.failed(ArchiveReader.reason(trouble).map { "Nothing could be extracted: \($0)" } ?? "Nothing was extracted.")
+        }
+        keep = true
+        Quarantine.copy(from: listing.url, to: folder)
+        let byArchivePath = Dictionary(listing.entries.map { ($0.archivePath, $0.path) }, uniquingKeysWith: { a, _ in a })
+        return ArchiveExtraction(url: folder, failed: failed.map { byArchivePath[$0] ?? $0 }.sorted())
+    }
+
+    /// bsdtar stops at the first entry it can't decompress, so this runs it again for what's left,
+    /// skipping the broken ones, until a round brings nothing new. Returns broken names and the error text.
+    private func extractWithBsdtar(_ listing: ArchiveListing, into folder: URL, only: [String]?, wanted: [ArchiveEntry], password: String?,
+                                   progress: @escaping @Sendable (Double) -> Void) async throws -> (Set<String>, String) {
+        let known = Set(wanted.map(\.archivePath))
+        let total = Double(max(1, wanted.count))
+        let counter = LineCounter()
+        let log = ExtractLog(known: known)
+        var trouble = ""
+        let listFile = FileManager.default.temporaryDirectory.appendingPathComponent("sorvik-extract-\(UUID().uuidString).txt")
+        defer { try? FileManager.default.removeItem(at: listFile) }
+
+        for round in 0..<200 {
+            // a wrong or dummy password fails cleanly; no password at all makes bsdtar ask forever
+            var args = ["-xvf", listing.url.path, "-C", folder.path, "--passphrase", password.flatMap { $0.isEmpty ? nil : $0 } ?? "-"]
+            if round == 0 {
                 if let only {
                     let byPath = Dictionary(listing.entries.map { ($0.path, $0.archivePath) }, uniquingKeysWith: { a, _ in a })
                     args += only.map { byPath[$0] ?? $0 }
                 }
-                result = try await ProcessRunner.run(tools.bsdtar, args, environment: env, mergeStderr: true) { line in
-                    if line.hasPrefix("x ") { progress(min(1, Double(counter.next()) / total)) }
-                }
+            } else {
+                let left = log.remaining(wanted)
+                if left.isEmpty { break }
+                try Data(left.joined(separator: "\0").utf8).write(to: listFile)
+                args += ["--null", "-T", listFile.path]
             }
+            let before = log.doneCount
+            let result = try await ProcessRunner.run(tools.bsdtar, args, environment: tools.environment, mergeStderr: true) { line in
+                if log.record(line) { progress(min(1, Double(counter.next()) / total)) }
+            }
+            try Self.checkPassword(result)
+            if result.exitCode == 0 || Self.onlySkippedUnsafe(result) { break }
+            trouble += result.stdout + result.stderr
+            if log.doneCount == before && round > 0 { break }
         }
-        watcher?.cancel()
-        try Self.check(result, format: format, usesSevenZip: usesSevenZip, staging: staging, picked: only != nil)
-        progress(1)
-
-        let items = try fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil).filter { $0.lastPathComponent != ".DS_Store" }
-        guard !items.isEmpty else { throw ArchiveError.failed("Nothing was extracted.") }
-        let target: URL
-        if items.count == 1 {
-            target = Self.unique(parent.appendingPathComponent(items[0].lastPathComponent))
-            try fm.moveItem(at: items[0], to: target)
-        } else {
-            target = Self.unique(parent.appendingPathComponent(ArchiveFormat.baseName(listing.url), isDirectory: true))
-            try fm.moveItem(at: staging, to: target)
-        }
-        Quarantine.copy(from: listing.url, to: target)
-        return target
+        return (log.failed, trouble)
     }
 
     static func decompressSingle(_ format: ArchiveFormat, _ source: URL, to out: URL, tools: ArchiveTools) async throws -> ProcessResult {
@@ -604,23 +657,67 @@ public struct ArchiveExtractor: Sendable {
         }
     }
 
-    /// bsdtar exits with an error after skipping unsafe paths; that alone is fine.
-    static func check(_ result: ProcessResult, format: ArchiveFormat, usesSevenZip: Bool, staging: URL, picked: Bool) throws {
-        let text = result.stdout + result.stderr
-        let lower = text.lowercased()
+    /// Files and links to extract: everything, or what's inside the picked entries. Unsafe paths are skipped anyway.
+    static func wanted(_ listing: ArchiveListing, only: [String]?) -> [ArchiveEntry] {
+        let picked = only.map(Set.init)
+        return listing.entries.filter { entry in
+            guard entry.kind != .folder, !entry.isUnsafe else { return false }
+            guard let picked else { return true }
+            return picked.contains(entry.path) || picked.contains { entry.path.hasPrefix($0 + "/") }
+        }
+    }
+
+    /// Files missing or shorter than the listing says, after a run that had errors.
+    static func incomplete(_ wanted: [ArchiveEntry], in folder: URL) -> Set<String> {
+        var out = Set<String>()
+        for entry in wanted where entry.kind == .file {
+            let url = folder.appendingPathComponent(entry.path)
+            guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else { out.insert(entry.archivePath); continue }
+            if Int64(size) < entry.size { out.insert(entry.archivePath) }
+        }
+        return out
+    }
+
+    /// "ERROR: Data Error : d/f.txt" lines from 7-Zip.
+    static func sevenZipFailures(_ text: String, known: Set<String>) -> Set<String> {
+        var out = Set<String>()
+        for line in text.split(separator: "\n") where line.hasPrefix("ERROR:") {
+            guard let sep = line.range(of: " : ") else { continue }
+            let name = line[sep.upperBound...].trimmingCharacters(in: .whitespaces)
+            if known.contains(name) { out.insert(name) }
+        }
+        return out
+    }
+
+    static func checkPassword(_ result: ProcessResult) throws {
+        let lower = (result.stdout + result.stderr).lowercased()
         if lower.contains("incorrect passphrase") || lower.contains("wrong password") { throw ArchiveError.wrongPassword }
         if lower.contains("encrypted, but currently not supported") || lower.contains("encryption is not supported") {
             throw ArchiveError.encryptedNeeds7Zip
         }
         if lower.contains("passphrase required") { throw ArchiveError.passwordRequired }
-        guard result.exitCode != 0 else { return }
-        let errors = text.split(separator: "\n").filter { line in
+    }
+
+    /// bsdtar exits with an error after skipping `..` or absolute paths; that alone is fine.
+    static func onlySkippedUnsafe(_ result: ProcessResult) -> Bool {
+        errorLines(result.stdout + result.stderr).isEmpty
+    }
+
+    static func errorLines(_ text: String) -> [Substring] {
+        text.split(separator: "\n").filter { line in
             let l = line.lowercased()
             guard l.contains("error") || l.contains(": ") else { return false }
             if line.hasPrefix("x ") && !l.contains(": ") { return false }
             return !(l.contains("path contains '..'") || l.contains("removing leading '/'") || l.contains("error exit delayed")
                      || l.contains("path is absolute"))
         }
+    }
+
+    /// For tools that do all or nothing (single files, Apple Archive).
+    static func check(_ result: ProcessResult, format: ArchiveFormat, usesSevenZip: Bool, staging: URL, picked: Bool) throws {
+        try checkPassword(result)
+        guard result.exitCode != 0 else { return }
+        let errors = errorLines(result.stdout + result.stderr)
         let hasOutput = ((try? FileManager.default.contentsOfDirectory(atPath: staging.path))?.isEmpty == false)
         if errors.isEmpty && hasOutput { return }
         throw ArchiveError.failed(ArchiveReader.reason(errors.map(String.init).joined(separator: "\n")) ?? "Couldn't extract (code \(result.exitCode)).")
@@ -694,6 +791,57 @@ final class ProgressBar: @unchecked Sendable {
         shown = value
         lock.unlock()
         send(value)
+    }
+}
+
+/// What an extraction made: the new folder, and entries that were broken and left out.
+public struct ArchiveExtraction: Sendable, Equatable {
+    public var url: URL
+    /// Paths inside the archive that couldn't be extracted.
+    public var failed: [String]
+    public init(url: URL, failed: [String] = []) {
+        self.url = url
+        self.failed = failed
+    }
+}
+
+/// Follows bsdtar's "x name" lines: which entries came out and which broke ("x name: error").
+final class ExtractLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private let known: Set<String>
+    private var done = Set<String>()
+    private var broken = Set<String>()
+    init(known: Set<String>) { self.known = known }
+
+    /// True for an "x" line, so the caller can move the bar.
+    func record(_ line: String) -> Bool {
+        guard line.hasPrefix("x ") else { return false }
+        let rest = String(line.dropFirst(2))
+        lock.lock(); defer { lock.unlock() }
+        if known.contains(rest) {
+            done.insert(rest)
+            return true
+        }
+        // names can hold ": " too, so try each split
+        var search = rest.startIndex..<rest.endIndex
+        while let sep = rest.range(of: ": ", range: search) {
+            let name = String(rest[..<sep.lowerBound])
+            if known.contains(name) {
+                broken.insert(name)
+                done.remove(name)
+                break
+            }
+            search = sep.upperBound..<rest.endIndex
+        }
+        return true
+    }
+
+    var doneCount: Int { lock.lock(); defer { lock.unlock() }; return done.count }
+    var failed: Set<String> { lock.lock(); defer { lock.unlock() }; return broken }
+
+    func remaining(_ wanted: [ArchiveEntry]) -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return wanted.map(\.archivePath).filter { !done.contains($0) && !broken.contains($0) }
     }
 }
 

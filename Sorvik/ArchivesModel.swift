@@ -33,7 +33,8 @@ final class ArchivesModel {
     // Running work, shared by both tabs.
     private(set) var progress: Double?
     private(set) var busyText = ""
-    private(set) var result: (url: URL, text: String)?
+    /// `failed`: broken entries that were left out.
+    private(set) var result: (url: URL, text: String, failed: [String])?
     private(set) var error: String?
     @ObservationIgnored private var task: Task<Void, Never>?
     /// Set by `AppState`: scans a folder or file; false when another scan is running.
@@ -46,7 +47,7 @@ final class ArchivesModel {
     /// Set by `AppState`: the size limit from Settings. Bigger files are skipped by a normal scan.
     @ObservationIgnored var sizeLimit: () -> Int64 = { 100 * 1024 * 1024 }
     /// Files being extracted to a temp folder to be scanned.
-    @ObservationIgnored private var scanInside: (archive: URL, folder: URL, paths: [String])?
+    @ObservationIgnored private var scanInside: (archive: URL, folder: URL)?
 
     var isBusy: Bool { progress != nil }
 
@@ -170,8 +171,8 @@ final class ArchivesModel {
         let tools = tools
         scanAfterExtract = listing.needsScanAfterExtract
         start("Extracting \(listing.url.lastPathComponent)…") { report in
-            let url = try await ArchiveExtractor(tools: tools).extract(listing, into: destination, only: only, password: password, progress: report)
-            return (url, "Extracted to \(url.lastPathComponent)")
+            let done = try await ArchiveExtractor(tools: tools).extract(listing, into: destination, only: only, password: password, progress: report)
+            return (done.url, "Extracted to \(done.url.lastPathComponent)" + Self.brokenNote(done.failed), done.failed)
         }
     }
 
@@ -200,13 +201,13 @@ final class ArchivesModel {
             self.error = "Couldn't make a temp folder: \(error.localizedDescription)"
             return
         }
-        scanInside = (listing.url, folder, only ?? listing.entries.map(\.path))
+        scanInside = (listing.url, folder)
         let password = password.isEmpty ? nil : password
         let tools = tools
         let count = only?.count ?? listing.entries.count
         start("Getting \(count == 1 ? "1 item" : "\(count) items") ready to scan…") { report in
-            let url = try await ArchiveExtractor(tools: tools).extract(listing, into: folder, only: only, password: password, progress: report)
-            return (url, "Scanning files from \(listing.url.lastPathComponent)")
+            let done = try await ArchiveExtractor(tools: tools).extract(listing, into: folder, only: only, password: password, progress: report)
+            return (done.url, "Scanning files from \(listing.url.lastPathComponent)", done.failed)
         }
     }
 
@@ -260,13 +261,18 @@ final class ArchivesModel {
         start("Compressing \(items.count == 1 ? items[0].lastPathComponent : "\(items.count) items")…") { report in
             let url = try await ArchiveCreator(tools: tools).create(items, name: name, options: options, progress: report)
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) }
-            return (url, "Created \(url.lastPathComponent)" + (size.map { " (\($0))" } ?? ""))
+            return (url, "Created \(url.lastPathComponent)" + (size.map { " (\($0))" } ?? ""), [])
         }
     }
 
     // MARK: Shared
 
-    private func start(_ text: String, work: @escaping @Sendable (@escaping @Sendable (Double) -> Void) async throws -> (URL, String)) {
+    /// ". 2 files were damaged and left out", or "".
+    nonisolated static func brokenNote(_ failed: [String]) -> String {
+        failed.isEmpty ? "" : ". \(failed.count == 1 ? "1 file was" : "\(failed.count) files were") damaged and left out"
+    }
+
+    private func start(_ text: String, work: @escaping @Sendable (@escaping @Sendable (Double) -> Void) async throws -> (URL, String, [String])) {
         progress = 0
         busyText = text
         result = nil
@@ -278,12 +284,12 @@ final class ArchivesModel {
                     try await work { value in Task { @MainActor [weak self] in if self?.progress != nil { self?.progress = value } } }
                 }
                 // A detached task doesn't hear about cancel by itself.
-                let (url, message) = try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
-                result = (url, message)
+                let (url, message, failed) = try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
+                result = (url, message, failed)
                 FileLogger.shared.info("Archives: \(message)")
                 if let inside = scanInside {
                     scanInside = nil
-                    let scan = ArchiveScan(archive: inside.archive, folder: inside.folder, extracted: url, paths: inside.paths)
+                    let scan = ArchiveScan(archive: inside.archive, folder: inside.folder, extracted: url)
                     result = nil
                     if scanInsideHandler?(scan, url) != true {
                         scan.cleanUp()
@@ -293,7 +299,7 @@ final class ArchivesModel {
                     if scanHandler?(url) == true {
                         FileLogger.shared.info("Archives: scanning \(url.lastPathComponent) (couldn't be checked inside before)")
                     } else {
-                        result = (url, message + ". A scan is already running: scan this when it ends.")
+                        result = (url, message + ". A scan is already running: scan this when it ends.", failed)
                     }
                 }
             } catch is CancellationError {

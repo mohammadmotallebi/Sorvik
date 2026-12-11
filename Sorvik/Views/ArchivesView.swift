@@ -74,8 +74,11 @@ private struct StatusBar: View {
                 }
                 Button("Stop") { model.cancel() }.buttonStyle(.glass)
             } else if let result = model.result {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Image(systemName: result.failed.isEmpty ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                    .foregroundStyle(result.failed.isEmpty ? .green : .orange)
                 Text(result.text).font(.callout.weight(.semibold)).lineLimit(2)
+                    .help(result.failed.isEmpty ? result.text : "Left out:\n" + result.failed.prefix(20).joined(separator: "\n")
+                          + (result.failed.count > 20 ? "\n…and \(result.failed.count - 20) more" : ""))
                 Spacer()
                 Button("Show in Finder") { model.reveal(result.url) }
                 Button("Scan It") { state.scan(urls: [result.url]) }
@@ -90,7 +93,7 @@ private struct StatusBar: View {
         }
         .buttonStyle(.glass)
         .padding(12)
-        .glassCard(tint: model.error != nil ? .orange : model.result != nil ? .green : nil, radius: 14)
+        .glassCard(tint: model.error != nil || model.result?.failed.isEmpty == false ? .orange : model.result != nil ? .green : nil, radius: 14)
     }
 }
 

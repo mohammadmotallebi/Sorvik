@@ -118,15 +118,16 @@ import Testing
         #expect(!listing.entries.contains { $0.name.hasPrefix("._") || $0.name == ".DS_Store" })
         #expect(listing.runnableItems == ["Sample/run.sh"])
 
-        let result = try await ArchiveExtractor(tools: Self.plain).extract(listing)
-        #expect(result.path == out.appendingPathComponent("Sample").path, "one top folder comes out as is")
+        let done = try await ArchiveExtractor(tools: Self.plain).extract(listing)
+        #expect(done.url.path == out.appendingPathComponent("Sample").path && done.failed.isEmpty)
+        let result = done.url.appendingPathComponent("Sample")
         for path in ["a.txt", "sub/rand.bin", "sub/ünï ç.txt", "run.sh"] { #expect(Self.same(sample, result, path), "\(path)") }
         #expect(try FileManager.default.destinationOfSymbolicLink(atPath: result.appendingPathComponent("link").path) == "a.txt")
         #expect(FileManager.default.isExecutableFile(atPath: result.appendingPathComponent("run.sh").path))
 
         // Again: a new name, never over the first.
         let second = try await ArchiveExtractor(tools: Self.plain).extract(listing)
-        #expect(second.lastPathComponent == "Sample 2")
+        #expect(second.url.lastPathComponent == "Sample 2")
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: out.path).filter { $0.hasPrefix(".") }
         #expect(leftovers.isEmpty, "no staging or partial files left: \(leftovers)")
     }
@@ -138,7 +139,7 @@ import Testing
         let archive = try await ArchiveCreator(tools: Self.plain).create(items, options: .init(format: .zip))
         #expect(archive.lastPathComponent == "Archive.zip")
         let listing = try await ArchiveReader(tools: Self.plain).list(archive)
-        let result = try await ArchiveExtractor(tools: Self.plain).extract(listing)
+        let result = try await ArchiveExtractor(tools: Self.plain).extract(listing).url
         #expect(result.lastPathComponent == "Archive")
         #expect(Self.same(sample, result, "a.txt") && Self.same(sample, result, "sub/rand.bin"))
     }
@@ -150,7 +151,7 @@ import Testing
         let listing = try await ArchiveReader(tools: Self.plain).list(archive)
         let target = dir.url.appendingPathComponent("picked", isDirectory: true)
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
-        let result = try await ArchiveExtractor(tools: Self.plain).extract(listing, into: target, only: ["Sample/sub"])
+        let result = try await ArchiveExtractor(tools: Self.plain).extract(listing, into: target, only: ["Sample/sub"]).url.appendingPathComponent("Sample")
         #expect(Self.same(sample, result, "sub/rand.bin"))
         #expect(!FileManager.default.fileExists(atPath: result.appendingPathComponent("a.txt").path))
     }
@@ -169,7 +170,7 @@ import Testing
         await #expect(throws: ArchiveError.wrongPassword) { try await extractor.extract(listing, password: "nope") }
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.url.path).sorted() == ["Sample", "Sample.zip"],
                 "a wrong password leaves nothing behind")
-        let result = try await extractor.extract(listing, password: "s3cret")
+        let result = try await extractor.extract(listing, password: "s3cret").url.appendingPathComponent("Sample")
         #expect(Self.same(sample, result, "sub/rand.bin"))
     }
 
@@ -200,8 +201,9 @@ import Testing
         let result = try await ArchiveExtractor(tools: Self.plain).extract(listing)
         #expect(!FileManager.default.fileExists(atPath: dir.url.appendingPathComponent("escaped.txt").path))
         #expect(!FileManager.default.fileExists(atPath: "/abs.txt"))
-        let names = try FileManager.default.contentsOfDirectory(atPath: result.path).sorted()
-        #expect(names == ["abs.txt", "ok.txt"] || result.lastPathComponent == "ok.txt", "\(names)")
+        let names = try FileManager.default.contentsOfDirectory(atPath: result.url.path).sorted()
+        #expect(names == ["abs.txt", "ok.txt"] || names == ["ok.txt"], "\(names)")
+        #expect(result.failed.isEmpty, "skipped unsafe paths aren't broken files")
     }
 
     @Test func singleCompressedFiles() async throws {
@@ -215,8 +217,9 @@ import Testing
             try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
             let listing = try await ArchiveReader(tools: Self.plain).list(URL(fileURLWithPath: text.path + "." + ext))
             #expect(listing.entries.map(\.path) == ["notes.txt"])
-            let result = try await ArchiveExtractor(tools: Self.plain).extract(listing, into: out)
-            #expect(result.lastPathComponent == "notes.txt")
+            let done = try await ArchiveExtractor(tools: Self.plain).extract(listing, into: out)
+            #expect(done.url.lastPathComponent == "notes.txt")
+            let result = done.url.appendingPathComponent("notes.txt")
             #expect(FileManager.default.contentsEqual(atPath: result.path, andPath: text.path), "\(ext)")
             try FileManager.default.removeItem(at: out)
         }
@@ -231,7 +234,7 @@ import Testing
         #expect(listing.entries.contains { $0.path == "sub/rand.bin" })
         let out = dir.url.appendingPathComponent("out", isDirectory: true)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
-        let result = try await ArchiveExtractor(tools: Self.plain).extract(listing, into: out)
+        let result = try await ArchiveExtractor(tools: Self.plain).extract(listing, into: out).url
         #expect(result.lastPathComponent == "Sample" && Self.same(sample, result, "sub/rand.bin"))
     }
 
@@ -242,7 +245,7 @@ import Testing
         let mark = "0081;00000000;Safari;"
         #expect(setxattr(archive.path, Quarantine.name, mark, mark.utf8.count, 0, 0) == 0)
         let listing = try await ArchiveReader(tools: Self.plain).list(archive)
-        let result = try await ArchiveExtractor(tools: Self.plain).extract(listing)
+        let result = try await ArchiveExtractor(tools: Self.plain).extract(listing).url.appendingPathComponent("Sample")
         #expect(getxattr(result.appendingPathComponent("run.sh").path, Quarantine.name, nil, 0, 0, 0) == mark.utf8.count)
     }
 
@@ -271,7 +274,7 @@ import Testing
         #expect(listing.needsScanAfterExtract, "ClamAV can't see inside zstd")
         let out = dir.url.appendingPathComponent("out", isDirectory: true)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
-        let result = try await ArchiveExtractor(tools: tools).extract(listing, into: out)
+        let result = try await ArchiveExtractor(tools: tools).extract(listing, into: out).url.appendingPathComponent("Sample")
         #expect(Self.same(sample, result, "sub/rand.bin"))
     }
 
@@ -291,8 +294,54 @@ import Testing
         task.cancel()
         _ = try? await task.value
         let left = try FileManager.default.contentsOfDirectory(atPath: out.path)
-        #expect(left.isEmpty || left == ["big"], "no hidden staging folder: \(left)")
-        #expect(!left.contains { $0.hasPrefix(".Sorvik-extract") })
+        #expect(left.isEmpty, "a stop removes the folder: \(left)")
+    }
+
+    /// Five files; the middle one's compressed data is scrambled.
+    static func damagedZip(in dir: TempDir) async throws -> URL {
+        let src = dir.url.appendingPathComponent("Docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        for i in 1...5 { try Self.randomData(30_000).base64EncodedData().write(to: src.appendingPathComponent("f\(i).txt")) }
+        let zip = try await ArchiveCreator(tools: Self.plain).create([src], options: .init(format: .zip))
+        try FileManager.default.removeItem(at: src)
+        var bytes = try Data(contentsOf: zip)
+        let at = try #require(bytes.range(of: Data("Docs/f3.txt".utf8))).upperBound + 60
+        for i in at..<(at + 300) { bytes[i] ^= 0xff }
+        try bytes.write(to: zip)
+        return zip
+    }
+
+    @Test func damagedEntryDoesNotStopTheRest() async throws {
+        let dir = try TempDir()
+        let zip = try await Self.damagedZip(in: dir)
+        let listing = try await ArchiveReader(tools: Self.plain).list(zip)
+        let done = try await ArchiveExtractor(tools: Self.plain).extract(listing)
+        #expect(done.url.lastPathComponent == "Docs")
+        #expect(done.failed == ["Docs/f3.txt"])
+        let names = try FileManager.default.contentsOfDirectory(atPath: done.url.appendingPathComponent("Docs").path).sorted()
+        #expect(names == ["f1.txt", "f2.txt", "f4.txt", "f5.txt"], "the broken file is left out, the rest come out: \(names)")
+    }
+
+    @Test func cutOffArchiveKeepsWhatCameOut() async throws {
+        let dir = try TempDir()
+        let src = dir.url.appendingPathComponent("Docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        for i in 1...6 { try Self.randomData(40_000).write(to: src.appendingPathComponent("f\(i).bin")) }
+        let full = try await ArchiveCreator(tools: Self.plain).create([src], options: .init(format: .tarGz))
+        let data = try Data(contentsOf: full)
+        let cut = dir.url.appendingPathComponent("cut.tar.gz")
+        try data.prefix(data.count / 2).write(to: cut)
+
+        let listing = try await ArchiveReader(tools: Self.plain).list(cut)
+        #expect(listing.damaged && listing.warnings.contains(.damaged))
+        #expect(!listing.entries.isEmpty, "the list shows what could be read")
+        let out = dir.url.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let done = try await ArchiveExtractor(tools: Self.plain).extract(listing, into: out)
+        #expect(!done.failed.isEmpty)
+        let names = try FileManager.default.contentsOfDirectory(atPath: done.url.appendingPathComponent("Docs").path)
+        #expect(!names.isEmpty)
+        for name in names { #expect(Self.same(src, done.url.appendingPathComponent("Docs"), name), "\(name) is whole") }
     }
 
     @Test func zipInspector() async throws {
