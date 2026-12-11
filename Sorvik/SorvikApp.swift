@@ -115,6 +115,8 @@ struct SorvikApp: App {
                 }
                 .keyboardShortcut("b", modifiers: [.command, .shift])
                 .disabled(state.battery.isChecking)
+                Button("Show Monitor") { state.selectedSection = .monitor }
+                    .keyboardShortcut("j", modifiers: [.command, .shift])
                 Button("Show System Information") {
                     state.selectedSection = .system
                     state.systemInfo.refresh()

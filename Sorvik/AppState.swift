@@ -15,6 +15,7 @@ enum AppSection: Hashable {
     case privacy
     case network
     case battery
+    case monitor
     case system
     case install
     case quarantine
@@ -122,6 +123,7 @@ final class AppState {
     let privacy = PrivacyModel()
     let network = NetworkModel()
     let battery = BatteryModel()
+    let monitor = MonitorModel()
     let systemInfo = SystemInfoModel()
     let installer = InstallModel()
     let updates = UpdateModel()
