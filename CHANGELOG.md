@@ -2,6 +2,17 @@
 
 All notable changes to Sorvik (called MacScan up to 1.3) are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [1.5] - 2026-12-11
+
+### New
+- **Monitor** section (⇧⌘J): live CPU (every core), memory, GPU, network and disk use with a chart of
+  the last minute, and the busiest apps by CPU or memory. It only measures while the section is open.
+
+### Changed
+- Updates install in place with a progress bar.
+- Extracting an archive with a damaged file no longer stops everything: the good files come out,
+  the damaged ones are left out and listed.
+
 ## [1.4.1] - 2026-12-04
 
 ### Fixed

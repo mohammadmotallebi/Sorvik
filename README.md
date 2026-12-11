@@ -32,6 +32,7 @@ Sorvik is an **on-demand** malware scanner for your own Mac. By default it runs 
 - **Security check**: shows whether macOS's own protections (SIP, Gatekeeper, FileVault, firewall, XProtect, updates, screen lock, sharing) are on, and looks for signs of tampering (hosts file, DNS, proxy, profiles, trusted certificates, sudo rules)
 - **Privacy permissions**: shows which apps can use your camera, microphone, screen and files, and points out the ones worth a look
 - **Network**: shows which programs are talking to other computers right now and which accept connections, and points out untrusted ones
+- **Monitor**: live CPU, memory, GPU, network and disk use, with the busiest apps
 - **System**: your Mac, battery health, charger, storage, USB and Thunderbolt, Wi-Fi, network, Bluetooth and displays in one place, plus a **drive speed test**
 - **Drives**: see disks and partitions; mount, eject, rename, First Aid, and erase or partition external drives
 - **Archives**: look inside, extract and create ZIP, 7z, tar, gz and more, scan the files inside, and use "Extract with Sorvik" from Finder's right-click menu
@@ -420,6 +421,19 @@ quits or slows anything.
 - macOS helpers count for the app that started them: Docker's virtual machine shows as Docker.
 - **Live** re-measures every 5 seconds while the section is open.
 - The header shows charge and whether the Mac is on battery. The home screen has a Battery card.
+
+### Monitor
+
+**Monitor** in the sidebar (⇧⌘J) shows how hard your Mac is working right now. It measures once a second,
+only while the section is open, and needs no admin rights.
+
+- **CPU**: total load, user and system, and a bar for each core (E = efficiency, P = performance).
+- **Memory**: used out of total, split like Activity Monitor (app, wired, compressed, cached files, free),
+  plus memory pressure and swap.
+- **GPU**: how busy the GPU is and how much memory it uses.
+- **Network & Disk**: download, upload, read and write speed.
+- **Busiest apps**: sorted by CPU or memory, with each app's helpers added up. CPU is a share of one core,
+  so a busy app can pass 100%.
 
 ### System
 
