@@ -2,6 +2,17 @@
 
 All notable changes to Sorvik (called MacScan up to 1.3) are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [1.6] - 2026-12-21
+
+### New
+- **Split archives** in Archives: `.7z.001`, `.zip.001`, `.part1.rar`, `.r00` and `.z01` sets open from any
+  part, also from Finder. Sorvik says which parts are missing or still downloading. With 7-Zip installed it
+  reads the parts directly; without it, split 7z and ZIP can be joined into a temp copy first.
+
+### Fixed
+- Extracting to an ExFAT drive no longer says "Not enough space" when there is plenty.
+- A 7z file macOS's tools can't read now says so and points to 7-Zip, instead of a vague error.
+
 ## [1.5] - 2026-12-11
 
 ### New

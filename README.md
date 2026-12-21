@@ -484,6 +484,9 @@ with macOS; install 7-Zip (`brew install sevenzip`) for password 7z and RAR, and
 - A normal scan already looks inside ZIP, 7z and tar files. Archives with a password show as a warning, and
   archives over the size limit in Settings show as "Too big to check", with **Open in Archives**.
 - In Finder, right-click files and choose **Services › Extract with Sorvik** or **Compress with Sorvik**.
+- **Split archives** (`.7z.001`, `.zip.001`, `.part1.rar`, `.r00`, `.z01`): open any part and Sorvik finds the
+  rest, and tells you if one is missing or still downloading. With 7-Zip installed it reads the parts as they
+  are. Without it, Sorvik can join split 7z and ZIP files into one temp copy first; split RAR needs 7-Zip.
 
 ### Quarantine
 
