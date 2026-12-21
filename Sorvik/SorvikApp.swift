@@ -199,6 +199,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         // Child processes (clamscan, yara, freshclam…) are not killed automatically when we exit.
         ProcessRegistry.shared.terminateAll()
+        // joined copies of split archives can be huge
+        ArchiveJoiner.clearLeftovers()
         FileLogger.shared.info("Sorvik quit")
         FileLogger.shared.flush()
     }

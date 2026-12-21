@@ -24,17 +24,26 @@ public enum ArchiveFormat: String, CaseIterable, Identifiable, Sendable {
     ]
 
     public static func detect(_ url: URL) -> ArchiveFormat? {
-        let name = url.lastPathComponent.lowercased()
+        let name = withoutPartNumber(url.lastPathComponent).lowercased()
         return endings.first { name.hasSuffix($0.0) && name.count > $0.0.count }?.1
     }
 
-    /// The archive's name without the format's ending ("photos.tar.gz" → "photos").
+    /// A split part's name as the whole archive's: "a.7z.001" → "a.7z", "a.part2.rar" / "a.r00" → "a.rar", "a.z01" → "a.zip".
+    static func withoutPartNumber(_ name: String) -> String {
+        if let m = name.wholeMatch(of: #/(?i)(.+)\.\d{3}/#) { return String(m.1) }
+        if let m = name.wholeMatch(of: #/(?i)(.+)\.part\d+\.rar/#) { return m.1 + ".rar" }
+        if let m = name.wholeMatch(of: #/(?i)(.+)\.r\d{2,}/#) { return m.1 + ".rar" }
+        if let m = name.wholeMatch(of: #/(?i)(.+)\.z\d{2,}/#) { return m.1 + ".zip" }
+        return name
+    }
+
+    /// The archive's name without the format's ending ("photos.tar.gz" → "photos", "game.7z.001" → "game").
     public static func baseName(_ url: URL) -> String {
-        let name = url.lastPathComponent
+        let name = withoutPartNumber(url.lastPathComponent)
         if let ending = endings.first(where: { name.lowercased().hasSuffix($0.0) && name.count > $0.0.count })?.0 {
             return String(name.dropLast(ending.count))
         }
-        return url.deletingPathExtension().lastPathComponent
+        return (name as NSString).deletingPathExtension
     }
 
     public var title: String {
@@ -258,6 +267,8 @@ public enum ArchiveWarning: Sendable, Equatable {
         case .scannedAfterExtract(let password, let format):
             password
                 ? "Has a password, so virus scanners can't look inside before extracting. Sorvik scans the files right after extracting."
+                : format == "split"
+                ? "Split into parts, so virus scanners can't look inside before extracting. Sorvik scans the files right after extracting."
                 : "Virus scanners can't look inside \(format) files. Sorvik scans the files right after extracting."
         case .damaged:
             "This archive is damaged. Some files may be missing from the list. Sorvik will extract as much as it can."
@@ -284,6 +295,23 @@ public struct ArchiveListing: Sendable {
     public var sizesKnown: Bool
     /// Reading stopped partway; `entries` holds what could be read.
     public var damaged = false
+    /// Set for a split archive; `url` is then its first part.
+    public var parts: ArchiveParts?
+    /// The file the tools read: `url`, or a joined copy of a split archive.
+    public var source: URL
+
+    public init(url: URL, format: ArchiveFormat, entries: [ArchiveEntry], archiveSize: Int64, encrypted: Bool, sizesKnown: Bool,
+                damaged: Bool = false, parts: ArchiveParts? = nil, source: URL? = nil) {
+        self.url = url
+        self.format = format
+        self.entries = entries
+        self.archiveSize = archiveSize
+        self.encrypted = encrypted
+        self.sizesKnown = sizesKnown
+        self.damaged = damaged
+        self.parts = parts
+        self.source = source ?? url
+    }
 
     public var files: [ArchiveEntry] { entries.filter { $0.kind != .folder } }
     public var expandedSize: Int64 { entries.reduce(0) { $0 + ($1.kind == .file ? $1.size : 0) } }
@@ -301,12 +329,14 @@ public struct ArchiveListing: Sendable {
     }
 
     /// The extracted files get scanned right away: the scan before couldn't see inside.
-    public var needsScanAfterExtract: Bool { encrypted || !format.scannerCanSeeInside }
+    public var needsScanAfterExtract: Bool { encrypted || !format.scannerCanSeeInside || parts != nil }
 
     public var warnings: [ArchiveWarning] {
         var list: [ArchiveWarning] = []
         if damaged { list.append(.damaged) }
-        if needsScanAfterExtract { list.append(.scannedAfterExtract(password: encrypted, format: format.title)) }
+        if needsScanAfterExtract {
+            list.append(.scannedAfterExtract(password: encrypted, format: parts != nil ? "split" : format.title))
+        }
         let unsafe = entries.filter(\.isUnsafe).count
         if unsafe > 0 { list.append(.unsafePaths(unsafe)) }
         let links = entries.filter(\.linkLeavesFolder).count
@@ -332,6 +362,10 @@ public enum ArchiveError: Error, LocalizedError, Equatable {
     case passwordNotSupported(String)
     case notEnoughSpace(needed: Int64, free: Int64)
     case nothingToArchive
+    case missingParts([String])
+    case partsCutShort
+    /// Split archive and no 7-Zip: the parts have to be joined into one file first.
+    case splitNeedsJoin(ArchiveParts)
     case failed(String)
 
     public var errorDescription: String? {
@@ -345,6 +379,11 @@ public enum ArchiveError: Error, LocalizedError, Equatable {
         case .notEnoughSpace(let needed, let free):
             "Not enough space: needs \(ByteCountFormatter.string(fromByteCount: needed, countStyle: .file)), \(ByteCountFormatter.string(fromByteCount: free, countStyle: .file)) free."
         case .nothingToArchive: "Choose files or folders to compress."
+        case .missingParts(let names):
+            "Some parts of this split archive are missing: \(names.prefix(5).joined(separator: ", "))\(names.count > 5 ? "…" : ""). Put all parts in the same folder."
+        case .partsCutShort: "The last part of this split archive is missing or still downloading."
+        case .splitNeedsJoin(let parts):
+            "This archive is split into \(parts.parts.count) parts. macOS's own tools can't read it in pieces. Install 7-Zip (brew install sevenzip) to open it right away, or join the parts into one temp file first."
         case .failed(let why): why
         }
     }
@@ -357,10 +396,23 @@ public struct ArchiveReader: Sendable {
 
     public init(tools: ArchiveTools = .find()) { self.tools = tools }
 
-    public func list(_ url: URL) async throws -> ArchiveListing {
+    /// Lists `url`. Any part of a split archive opens the whole set; `joined` is a joined copy of it
+    /// (from `ArchiveJoiner`), needed when 7-Zip isn't installed.
+    public func list(_ url: URL, joined: URL? = nil) async throws -> ArchiveListing {
         guard let format = ArchiveFormat.detect(url) else { throw ArchiveError.unknownFormat }
-        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
-        var listing = ArchiveListing(url: url, format: format, entries: [], archiveSize: size, encrypted: false, sizesKnown: true)
+        let parts = ArchiveParts.find(url)
+        if let parts {
+            if !parts.missing.isEmpty { throw ArchiveError.missingParts(parts.missing) }
+            if parts.cutShort { throw ArchiveError.partsCutShort }
+            if tools.sevenZip == nil && joined == nil {
+                throw ArchiveJoiner.canJoin(parts) ? ArchiveError.splitNeedsJoin(parts) : ArchiveError.needsTool("7-Zip")
+            }
+        }
+        let shown = parts?.first ?? url
+        let url = joined ?? shown
+        let size = parts?.totalSize ?? (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+        var listing = ArchiveListing(url: shown, format: format, entries: [], archiveSize: size, encrypted: false, sizesKnown: true,
+                                     parts: parts, source: url)
 
         if let tool = format.requiredTool, !tools.has(tool) { throw ArchiveError.needsTool(tool.rawValue) }
         if format.isSingleFile {
@@ -377,7 +429,7 @@ public struct ArchiveReader: Sendable {
             listing.sizesKnown = false
             return listing
         }
-        if let sevenZip = tools.sevenZip, format == .sevenZip || format == .rar {
+        if let sevenZip = tools.sevenZip, format == .sevenZip || format == .rar || (parts != nil && joined == nil) {
             let result = try await ProcessRunner.run(sevenZip, ["l", "-slt", "-ba", "-p", url.path], environment: tools.environment)
             let text = result.stdout + result.stderr
             if text.contains("Wrong password") || text.contains("Can not open encrypted archive") {
@@ -402,7 +454,14 @@ public struct ArchiveReader: Sendable {
             }
             // a damaged archive still lists everything before the damage
             let partial = Self.parseBsdtar(result.stdout)
-            guard !partial.isEmpty else { throw ArchiveError.failed(Self.reason(result.stderr) ?? "Couldn't read the archive.") }
+            guard !partial.isEmpty else {
+                let why = Self.reason(result.stderr) ?? "Couldn't read the archive."
+                // libarchive misreads some valid 7z/RAR files (e.g. 7z with permissions on only some entries)
+                if format == .sevenZip || format == .rar, tools.sevenZip == nil {
+                    throw ArchiveError.failed("\(why). macOS's own tools can't read this \(format.title) file, but 7-Zip can. Install it with Homebrew: brew install sevenzip")
+                }
+                throw ArchiveError.failed(why)
+            }
             listing.entries = partial
             listing.damaged = true
             if format == .zip { listing.encrypted = ZipInspector.isEncrypted(url) }
@@ -483,7 +542,8 @@ public struct ArchiveReader: Sendable {
 
     /// The useful part of a tool's error output.
     static func reason(_ text: String) -> String? {
-        let lines = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let lines = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.contains("Error exit delayed") }
         let picked = lines.last { $0.lowercased().contains("error") } ?? lines.last
         return picked?.replacingOccurrences(of: "bsdtar: ", with: "")
     }
@@ -507,7 +567,13 @@ enum ZipInspector {
         func u32(_ b: [UInt8], _ i: Int) -> UInt64 { UInt64(u16(b, i)) | UInt64(u16(b, i + 2)) << 16 }
         let count = u16(bytes, end + 10)
         let dirSize = u32(bytes, end + 12)
-        let dirOffset = u32(bytes, end + 16)
+        var dirOffset = u32(bytes, end + 16)
+        // split ZIP parts put together: the stored offset is per part, but the directory sits right before the end record
+        let endAt = size - tail + UInt64(end)
+        if dirSize <= endAt {
+            let i = end - Int(dirSize)
+            if i >= 0, bytes[i] == 0x50, bytes[i + 1] == 0x4b, bytes[i + 2] == 0x01, bytes[i + 3] == 0x02 { dirOffset = endAt - dirSize }
+        }
         // ZIP64 archives put 0xFFFFFFFF here; read just the first entry then.
         guard dirOffset < size, dirSize < 64_000_000 else { return false }
         try? handle.seek(toOffset: dirOffset)
@@ -538,7 +604,8 @@ public struct ArchiveExtractor: Sendable {
                         progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> ArchiveExtraction {
         let format = listing.format
         if let tool = format.requiredTool, !tools.has(tool) { throw ArchiveError.needsTool(tool.rawValue) }
-        let usesSevenZip = tools.sevenZip != nil && (format == .sevenZip || format == .rar)
+        let usesSevenZip = tools.sevenZip != nil && (format == .sevenZip || format == .rar || listing.source == listing.parts?.first)
+        if let parts = listing.parts, !usesSevenZip, listing.source == parts.first { throw ArchiveError.needsTool("7-Zip") }
         if listing.encrypted {
             if (format == .sevenZip || format == .rar) && !usesSevenZip { throw ArchiveError.encryptedNeeds7Zip }
             if password?.isEmpty ?? true { throw ArchiveError.passwordRequired }
@@ -568,16 +635,16 @@ public struct ArchiveExtractor: Sendable {
         switch format {
         case .gzip, .bzip2, .xz, .zstd:
             let out = folder.appendingPathComponent(ArchiveFormat.baseName(listing.url))
-            let result = try await Self.decompressSingle(format, listing.url, to: out, tools: tools)
+            let result = try await Self.decompressSingle(format, listing.source, to: out, tools: tools)
             try Self.check(result, format: format, usesSevenZip: false, staging: folder, picked: false)
         case .appleArchive:
-            let result = try await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/aa"), ["extract", "-i", listing.url.path, "-d", folder.path])
+            let result = try await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/aa"), ["extract", "-i", listing.source.path, "-d", folder.path])
             try Self.check(result, format: format, usesSevenZip: false, staging: folder, picked: false)
         default:
             let wanted = Self.wanted(listing, only: only)
             if usesSevenZip, let sevenZip = tools.sevenZip {
                 // 7-Zip goes on past broken files by itself
-                let result = try await ProcessRunner.run(sevenZip, ["x", listing.url.path, "-o" + folder.path, "-p" + (password ?? ""), "-y", "-bsp1", "-bso0", "-bse1"]
+                let result = try await ProcessRunner.run(sevenZip, ["x", listing.source.path, "-o" + folder.path, "-p" + (password ?? ""), "-y", "-bsp1", "-bso0", "-bse1"]
                     + (only ?? []), collectStdout: true, environment: env, mergeStderr: true) { line in
                     if let percent = line.firstMatch(of: #/(\d+)%/#).flatMap({ Double($0.1) }) { progress(percent / 100) }
                 }
@@ -619,7 +686,7 @@ public struct ArchiveExtractor: Sendable {
 
         for round in 0..<200 {
             // a wrong or dummy password fails cleanly; no password at all makes bsdtar ask forever
-            var args = ["-xvf", listing.url.path, "-C", folder.path, "--passphrase", password.flatMap { $0.isEmpty ? nil : $0 } ?? "-"]
+            var args = ["-xvf", listing.source.path, "-C", folder.path, "--passphrase", password.flatMap { $0.isEmpty ? nil : $0 } ?? "-"]
             if round == 0 {
                 if let only {
                     let byPath = Dictionary(listing.entries.map { ($0.path, $0.archivePath) }, uniquingKeysWith: { a, _ in a })
@@ -724,7 +791,13 @@ public struct ArchiveExtractor: Sendable {
     }
 
     static func freeSpace(_ folder: URL) -> Int64? {
-        (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
+        guard let values = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        else { return nil }
+        // "important usage" counts space macOS can purge, but is 0 on ExFAT and other non-APFS drives
+        let important = values.volumeAvailableCapacityForImportantUsage ?? 0
+        let plain = Int64(values.volumeAvailableCapacity ?? 0)
+        let best = max(important, plain)
+        return best > 0 ? best : nil
     }
 
     /// "name", then "name 2", "name 3"… so nothing is ever overwritten.

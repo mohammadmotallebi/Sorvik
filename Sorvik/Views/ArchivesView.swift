@@ -106,13 +106,18 @@ private struct OpenPane: View {
         let model = state.archives
         if let listing = model.listing {
             ListingView(listing: listing)
+        } else if let error = model.readError, let parts = model.joinable {
+            SectionEmptyState(symbol: "square.stack.3d.up.fill", color: .brown, title: "Split archive",
+                              message: error + " Joining needs \(ByteCountFormatter.string(fromByteCount: parts.totalSize, countStyle: .file)) free for a while; the copy is deleted when you close it.",
+                              buttonTitle: "Join Parts and Open", action: { model.joinAndOpen() })
+            .disabled(model.isBusy)
         } else if let error = model.readError {
             SectionEmptyState(symbol: "exclamationmark.triangle.fill", color: .orange, title: "Couldn't open it",
                               message: error, buttonTitle: "Choose Another…", action: { model.chooseArchive() })
         } else {
             SectionEmptyState(symbol: "doc.zipper", color: .brown,
                               title: model.isReading ? "Reading…" : "Drop an archive here",
-                              message: "ZIP, 7z, RAR, tar (.gz, .xz, .bz2, .zst), ISO, cpio, XAR, CAB, LHA, Apple Archive, and single .gz, .bz2 or .xz files. See what's inside before anything is extracted.",
+                              message: "ZIP, 7z, RAR, tar (.gz, .xz, .bz2, .zst), ISO, cpio, XAR, CAB, LHA, Apple Archive, single .gz, .bz2 or .xz files, and split archives (.001, .part1.rar). See what's inside before anything is extracted.",
                               isBusy: model.isReading, buttonTitle: "Choose Archive…", action: { model.chooseArchive() })
         }
     }
@@ -233,6 +238,7 @@ private struct ListingView: View {
         let files = listing.files.count
         parts.append("\(files) file\(files == 1 ? "" : "s")")
         if listing.sizesKnown { parts.append("\(ByteCountFormatter.string(fromByteCount: listing.expandedSize, countStyle: .file)) when extracted") }
+        if let split = listing.parts { parts.append("\(split.parts.count) parts") }
         if listing.encrypted { parts.append("password") }
         return parts.joined(separator: " · ")
     }

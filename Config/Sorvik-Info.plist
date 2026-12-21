@@ -24,7 +24,30 @@
 				<string>com.apple.xar-archive</string>
 				<string>com.apple.archive</string>
 				<string>com.microsoft.cab</string>
+				<string>com.local.Sorvik.split-archive-part</string>
 			</array>
+		</dict>
+	</array>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.local.Sorvik.split-archive-part</string>
+			<key>UTTypeDescription</key>
+			<string>Split archive part</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>001</string>
+					<string>r00</string>
+					<string>z01</string>
+				</array>
+			</dict>
 		</dict>
 	</array>
 	<key>NSServices</key>
@@ -54,6 +77,7 @@
 				<string>com.apple.xar-archive</string>
 				<string>com.apple.archive</string>
 				<string>com.microsoft.cab</string>
+				<string>com.local.Sorvik.split-archive-part</string>
 			</array>
 		</dict>
 		<dict>

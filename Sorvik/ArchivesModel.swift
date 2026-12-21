@@ -19,6 +19,10 @@ final class ArchivesModel {
     private(set) var listing: ArchiveListing?
     private(set) var isReading = false
     private(set) var readError: String?
+    /// A split archive that can be opened after joining its parts (no 7-Zip).
+    private(set) var joinable: ArchiveParts?
+    /// Temp folder holding the joined copy of a split archive; deleted when another archive opens.
+    @ObservationIgnored private var joinedFolder: URL?
     var selection = Set<ArchiveEntry.ID>()
     var filter = ""
     var password = ""
@@ -76,6 +80,8 @@ final class ArchivesModel {
         guard !isBusy else { return }
         if !autoExtract { extractQueue = [] }
         mode = .open
+        removeJoinedCopy()
+        joinable = nil
         listing = nil
         selection = []
         filter = ""
@@ -88,15 +94,23 @@ final class ArchivesModel {
             return
         }
         readError = nil
-        isReading = true
         refreshTools()
+        read(url, joined: nil)
+    }
+
+    private func read(_ url: URL, joined: URL?) {
+        isReading = true
         let tools = tools
         Task {
             do {
-                let found = try await Task.detached { try await ArchiveReader(tools: tools).list(url) }.value
+                let found = try await Task.detached { try await ArchiveReader(tools: tools).list(url, joined: joined) }.value
                 listing = found
-                FileLogger.shared.info("Archive opened: \(found.format.title), \(found.entries.count) entries\(found.encrypted ? ", password" : "")")
+                FileLogger.shared.info("Archive opened: \(found.format.title), \(found.entries.count) entries\(found.encrypted ? ", password" : "")"
+                                       + (found.parts.map { ", \($0.parts.count) parts" } ?? ""))
             } catch {
+                if case .splitNeedsJoin(let parts) = error as? ArchiveError { joinable = parts }
+                // the joined copy is no use if it can't be read
+                if joined != nil { removeJoinedCopy() }
                 readError = error.localizedDescription
                 autoExtract = false
             }
@@ -142,8 +156,56 @@ final class ArchivesModel {
         extract(picked: false)
     }
 
+    // MARK: Split archives
+
+    /// Joins the parts of a split archive into one temp file, then opens it. Only when 7-Zip isn't installed.
+    func joinAndOpen() {
+        guard let parts = joinable, !isBusy else { return }
+        // 7-Zip installed since: it reads the parts as they are
+        refreshTools()
+        if tools.sevenZip != nil {
+            open(parts.first)
+            return
+        }
+        progress = 0
+        busyText = "Joining \(parts.parts.count) parts…"
+        result = nil
+        error = nil
+        FileLogger.shared.info("Archives: joining \(parts.parts.count) parts of \(parts.first.lastPathComponent)")
+        task = Task {
+            do {
+                let job = Task.detached {
+                    try await ArchiveJoiner.join(parts) { value in Task { @MainActor [weak self] in if self?.progress != nil { self?.progress = value } } }
+                }
+                let joined = try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
+                joinedFolder = joined.deletingLastPathComponent()
+                joinable = nil
+                readError = nil
+                progress = nil
+                task = nil
+                read(parts.first, joined: joined)
+                return
+            } catch is CancellationError {
+                error = "Stopped. Nothing was left behind."
+            } catch {
+                self.error = error.localizedDescription
+                FileLogger.shared.info("Archives: join failed: \(error.localizedDescription)")
+            }
+            progress = nil
+            task = nil
+        }
+    }
+
+    private func removeJoinedCopy() {
+        guard let folder = joinedFolder else { return }
+        joinedFolder = nil
+        try? FileManager.default.removeItem(at: folder)
+    }
+
     func close() {
         guard !isBusy else { return }
+        removeJoinedCopy()
+        joinable = nil
         listing = nil
         readError = nil
         result = nil
@@ -181,8 +243,7 @@ final class ArchivesModel {
     /// The archive is over the size limit, so a normal scan would skip it.
     var isTooBigForScan: Bool {
         guard let listing else { return false }
-        let size = (try? listing.url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
-        return size > sizeLimit()
+        return listing.archiveSize > sizeLimit()
     }
 
     /// Extracts the picked files (or all) to a temp folder and scans them there. The copies are deleted after.

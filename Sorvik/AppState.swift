@@ -235,6 +235,7 @@ final class AppState {
         archives.sizeLimit = { [weak self] in self?.settings.maxFileSizeBytes ?? 100 * 1024 * 1024 }
         // Temp copies left by a scan that never ended (app quit or crashed).
         ArchiveScan.clearAll()
+        ArchiveJoiner.clearLeftovers()
         FinderRequests.shared.handler = { [weak self] request in
             guard let self else { return }
             self.selectedSection = .archives
