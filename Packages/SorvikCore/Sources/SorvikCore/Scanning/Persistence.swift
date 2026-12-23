@@ -117,7 +117,8 @@ public struct PersistenceScanner: Sendable {
     static let benignHiddenFolders: Set<String> = [".local", ".cargo", ".rustup", ".nvm", ".npm", ".orbstack", ".docker", ".volta", ".bun", ".deno", ".rbenv", ".pyenv", ".sdkman", ".vscode", ".cursor"]
     /// Package managers build locally and ad-hoc sign by design.
     public static let packageManagerPrefixes = ["/opt/homebrew/", "/usr/local/Cellar/", "/usr/local/opt/", "/opt/local/"]
-    static let packageManagerLabels = ["homebrew.mxcl.", "org.macports."]
+    /// Homebrew 7 names its services sh.brew.*, older versions homebrew.mxcl.*
+    static let packageManagerLabels = ["homebrew.mxcl.", "sh.brew.", "org.macports."]
 
     /// Reason used for launch items whose program no longer exists (these can be removed from the results).
     public static let missingProgramReason = "Startup item points to a missing program"

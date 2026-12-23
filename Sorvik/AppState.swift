@@ -11,6 +11,7 @@ enum AppSection: Hashable {
     case diskUsage
     case drives
     case archives
+    case homebrew
     case security
     case privacy
     case network
@@ -119,6 +120,7 @@ final class AppState {
     let diskUsage = DiskUsageModel()
     let drives = DrivesModel()
     let archives = ArchivesModel()
+    let homebrew = HomebrewModel()
     let security = SecurityModel()
     let privacy = PrivacyModel()
     let network = NetworkModel()
@@ -223,6 +225,8 @@ final class AppState {
         historySignalObserver = DistributedNotificationCenter.default().addObserver(forName: HistoryChangeSignal.name, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.reloadHistory() }
         }
+        // ClamAV or YARA may have come or gone.
+        homebrew.packagesChanged = { [weak self] in self?.refreshEngineStatus() }
         archives.scanHandler = { [weak self] url in
             guard let self, !self.isScanning else { return false }
             self.scan(urls: [url])

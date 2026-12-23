@@ -51,8 +51,12 @@ final class ProcessBox: @unchecked Sendable {
 
     let process: Process
     private let state = OSAllocatedUnfairLock(initialState: State())
+    private let includesChildren: Bool
 
-    init(_ process: Process) { self.process = process }
+    init(_ process: Process, includesChildren: Bool = false) {
+        self.process = process
+        self.includesChildren = includesChildren
+    }
 
     /// Marks the box as started. Returns false if cancellation already happened (caller should terminate).
     func markStarted() -> Bool {
@@ -68,8 +72,25 @@ final class ProcessBox: @unchecked Sendable {
             return s.started
         }
         if shouldTerminate, process.isRunning {
+            // list them first: once the parent is gone its children can't be found
+            let children = includesChildren ? Self.descendants(of: process.processIdentifier) : []
             process.terminate()
+            children.forEach { kill($0, SIGTERM) }
         }
+    }
+
+    static func descendants(of pid: pid_t) -> [pid_t] {
+        var found: [pid_t] = []
+        var queue = [pid]
+        while let parent = queue.popLast() {
+            var buffer = [pid_t](repeating: 0, count: 512)
+            let bytes = proc_listpids(UInt32(PROC_PPID_ONLY), UInt32(parent), &buffer, Int32(buffer.count * MemoryLayout<pid_t>.size))
+            guard bytes > 0 else { continue }
+            let children = buffer.prefix(Int(bytes) / MemoryLayout<pid_t>.size).filter { $0 > 0 && !found.contains($0) }
+            found += children
+            queue += children
+        }
+        return found
     }
 }
 
@@ -114,6 +135,7 @@ public enum ProcessRunner {
     ///   - collectStdout: set to false for very chatty tools when only `onStdoutLine` is needed.
     ///   - environment: replaces the child's environment when set.
     ///   - mergeStderr: sends stderr into stdout, for tools that report progress on stderr.
+    ///   - stopsChildren: on cancel, also stops the programs the tool started (brew runs curl, make…).
     /// - Throws: `CancellationError` if the surrounding Task is cancelled (the child is terminated),
     ///           `ProcessRunnerError.launchFailed` if it cannot start.
     public static func run(
@@ -122,6 +144,7 @@ public enum ProcessRunner {
         collectStdout: Bool = true,
         environment: [String: String]? = nil,
         mergeStderr: Bool = false,
+        stopsChildren: Bool = false,
         onStdoutLine: (@Sendable (String) async -> Void)? = nil
     ) async throws -> ProcessResult {
         try Task.checkCancellation()
@@ -136,7 +159,7 @@ public enum ProcessRunner {
         process.standardError = mergeStderr ? outPipe : errPipe
         if let environment { process.environment = environment }
 
-        let box = ProcessBox(process)
+        let box = ProcessBox(process, includesChildren: stopsChildren)
         let waiter = ExitWaiter()
         process.terminationHandler = { p in waiter.signal(p.terminationStatus) }
 

@@ -36,6 +36,7 @@ Sorvik is an **on-demand** malware scanner for your own Mac. By default it runs 
 - **System**: your Mac, battery health, charger, storage, USB and Thunderbolt, Wi-Fi, network, Bluetooth and displays in one place, plus a **drive speed test**
 - **Drives**: see disks and partitions; mount, eject, rename, First Aid, and erase or partition external drives
 - **Archives**: look inside, extract and create ZIP, 7z, tar, gz and more, scan the files inside, and use "Extract with Sorvik" from Finder's right-click menu
+- **Homebrew**: see, update, find, install and remove packages, and start or stop their services
 - **Quarantine**: move a flagged item into a locked folder instead of the Trash, and restore it exactly where it was
 - **Startup Items scan**: lists everything set to start automatically (launch agents and daemons, privileged helpers, shell startup files, plug-ins, cron) and flags risky ones
 - **Optional VirusTotal hash lookup** with *your own* API key. Only SHA-256 hashes are sent, files are never uploaded.
@@ -469,6 +470,21 @@ space, connection and health. It uses macOS's own `diskutil`, like Disk Utility.
 - To erase or partition you type the drive's name. Right before it runs, Sorvik checks the drive again
   and stops if it changed or was unplugged. The startup disk and internal disks are never erased here.
 - Disk images and macOS's hidden parts (Preboot, Recovery, VM) are hidden unless you turn them on.
+
+### Homebrew
+
+**Homebrew** in the sidebar (⇧⌘H) manages the packages and apps you installed with [Homebrew](https://brew.sh).
+It runs your own `brew`, so Terminal and Sorvik always agree. Sorvik doesn't install Homebrew itself.
+
+- **Installed**: every package with its version and size. Packages that only came along with another one are hidden
+  unless you turn on **Show dependencies**.
+- **Updates**: update one, some or all. **Hold This Version** keeps a package from being updated.
+- **Find**: search and install. **Uninstall** is in a package's ⋯ menu.
+- **Services**: start, stop and restart things like databases. Services that run as root need your password, so
+  Sorvik copies the command for Terminal.
+- **Upkeep**: delete old versions and downloads, remove unused packages, and run `brew doctor`.
+- Before it installs, updates or removes anything, Sorvik shows what Homebrew says it would do and waits for your OK.
+- Homebrew skips packages from taps you haven't trusted. They are listed with a **tap not trusted** mark.
 
 ### Archives
 

@@ -85,6 +85,12 @@ struct SorvikApp: App {
                 }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
                 .disabled(state.archives.isBusy)
+                Button("Show Homebrew") {
+                    state.selectedSection = .homebrew
+                    state.homebrew.refresh()
+                }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+                .disabled(state.homebrew.isLoading || state.homebrew.running != nil)
                 Button("Check Security Settings") {
                     state.selectedSection = .security
                     state.security.refresh()
@@ -194,6 +200,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Open With › Sorvik on an archive, or an archive dropped on the Dock icon.
     func application(_ application: NSApplication, open urls: [URL]) {
         FinderRequests.shared.send(.open(urls))
+    }
+
+    /// Quitting stops brew too, which can leave a package half installed.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let task = HomebrewModel.runningTitle else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "Homebrew is still working"
+        alert.informativeText = "\(task). If you quit now, it stops and a package may be left half done."
+        alert.addButton(withTitle: "Keep Sorvik Open")
+        alert.addButton(withTitle: "Quit Anyway")
+        // with only the menu bar icon showing, it would open behind other windows
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn ? .terminateCancel : .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {
