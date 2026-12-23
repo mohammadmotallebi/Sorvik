@@ -478,6 +478,11 @@ with macOS; install 7-Zip (`brew install sevenzip`) for password 7z and RAR, and
 - **Open & Extract**: see what's inside before extracting, then extract all or just the files you pick.
   Sorvik warns about unsafe paths (skipped), links that point outside, zip bombs, and apps or scripts inside.
   Extracted files keep the archive's download mark, so macOS still checks apps from it.
+- **More kinds with 7-Zip**: when macOS's tools can't read or unpack a file, Sorvik tries 7-Zip. That covers
+  newer ZIPs (Deflate64, the kind Windows makes for big files), WIM, ARJ, CHM, MSI, Windows installers, `.lzma`
+  and disk images. Without 7-Zip, Sorvik says which files need it.
+- **Wrong or missing ending**: Sorvik looks at the file itself, so a ZIP named `download` or `backup.gz` still
+  opens. `.jar`, `.apk`, `.epub` and other ZIP-based files open too.
 - **Create**: make a ZIP (with an optional password), 7z or tar file.
 - **Scan inside**: pick files and choose **Scan Selected**, or **Scan Contents** for the whole archive. A temp
   copy is scanned and then deleted, and the results point at the archive itself.

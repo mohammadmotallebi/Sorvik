@@ -89,10 +89,6 @@ final class ArchivesModel {
         destination = nil
         result = nil
         error = nil
-        guard ArchiveFormat.detect(url) != nil else {
-            readError = "\(url.lastPathComponent) isn't an archive Sorvik can open."
-            return
-        }
         readError = nil
         refreshTools()
         read(url, joined: nil)
@@ -105,13 +101,15 @@ final class ArchivesModel {
             do {
                 let found = try await Task.detached { try await ArchiveReader(tools: tools).list(url, joined: joined) }.value
                 listing = found
-                FileLogger.shared.info("Archive opened: \(found.format.title), \(found.entries.count) entries\(found.encrypted ? ", password" : "")"
+                FileLogger.shared.info("Archive opened: \(found.kind)\(found.viaSevenZip ? " (7-Zip)" : ""), \(found.entries.count) entries\(found.encrypted ? ", password" : "")"
                                        + (found.parts.map { ", \($0.parts.count) parts" } ?? ""))
             } catch {
                 if case .splitNeedsJoin(let parts) = error as? ArchiveError { joinable = parts }
                 // the joined copy is no use if it can't be read
                 if joined != nil { removeJoinedCopy() }
-                readError = error.localizedDescription
+                readError = (error as? ArchiveError) == .unknownFormat
+                    ? "\(url.lastPathComponent) isn't an archive Sorvik can open."
+                    : error.localizedDescription
                 autoExtract = false
             }
             isReading = false
@@ -129,7 +127,7 @@ final class ArchivesModel {
     /// Opens each archive and extracts it next to itself. Stops and waits for the user when an archive
     /// needs a password or has a serious warning; the rest continue after that one is extracted.
     func quickExtract(_ urls: [URL]) {
-        let archives = urls.filter { ArchiveFormat.detect($0) != nil }
+        let archives = urls.filter { ArchiveFormat.looksLikeArchive($0) }
         guard !archives.isEmpty else {
             readError = "None of these are archives Sorvik can open."
             mode = .open
@@ -393,7 +391,7 @@ final class ArchivesModel {
     /// Dropped files: an archive opens, anything else is added to Create.
     func handleDrop(_ urls: [URL]) -> Bool {
         guard !isBusy, !urls.isEmpty else { return false }
-        if mode == .open, urls.count == 1, ArchiveFormat.detect(urls[0]) != nil {
+        if mode == .open, urls.count == 1, ArchiveFormat.looksLikeArchive(urls[0]) {
             open(urls[0])
         } else {
             add(urls)

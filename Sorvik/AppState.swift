@@ -634,7 +634,7 @@ final class AppState {
     /// The archive a result is about, if it still exists.
     func openableArchive(_ finding: Finding) -> URL? {
         let url = URL(fileURLWithPath: finding.path)
-        guard ArchiveFormat.detect(url) != nil, FileManager.default.fileExists(atPath: url.path) else { return nil }
+        guard ArchiveFormat.detect(url)?.isCommon == true, FileManager.default.fileExists(atPath: url.path) else { return nil }
         return url
     }
 

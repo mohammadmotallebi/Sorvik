@@ -258,7 +258,7 @@ public struct FileEnumerator: Sendable {
             if size > settings.maxFileSizeBytes {
                 seen.insert(path)
                 result.skippedCount += 1
-                if bundle == nil, ArchiveFormat.detect(url) != nil { result.tooBigArchives.append((path, size)) }
+                if bundle == nil, ArchiveFormat.detect(url)?.isCommon == true { result.tooBigArchives.append((path, size)) }
                 return
             }
 

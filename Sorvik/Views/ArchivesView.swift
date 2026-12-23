@@ -117,7 +117,9 @@ private struct OpenPane: View {
         } else {
             SectionEmptyState(symbol: "doc.zipper", color: .brown,
                               title: model.isReading ? "Reading…" : "Drop an archive here",
-                              message: "ZIP, 7z, RAR, tar (.gz, .xz, .bz2, .zst), ISO, cpio, XAR, CAB, LHA, Apple Archive, single .gz, .bz2 or .xz files, and split archives (.001, .part1.rar). See what's inside before anything is extracted.",
+                              message: model.tools.sevenZip != nil
+                                  ? "ZIP, 7z, RAR, tar (.gz, .xz, .bz2, .zst), ISO, CAB, WIM, ARJ, .deb, .rpm, Windows installers, disk images, split archives and more. Files with a wrong or missing ending open too. See what's inside before anything is extracted."
+                                  : "ZIP, 7z, RAR, tar (.gz, .xz, .bz2, .zst), ISO, cpio, XAR, CAB, LHA, .deb, .rpm, Apple Archive and split archives. Install 7-Zip (brew install sevenzip) to open more kinds, like WIM, ARJ and newer ZIPs. See what's inside before anything is extracted.",
                               isBusy: model.isReading, buttonTitle: "Choose Archive…", action: { model.chooseArchive() })
         }
     }
@@ -234,7 +236,7 @@ private struct ListingView: View {
     }
 
     private var details: String {
-        var parts = [listing.format.title, ByteCountFormatter.string(fromByteCount: listing.archiveSize, countStyle: .file)]
+        var parts = [listing.kind, ByteCountFormatter.string(fromByteCount: listing.archiveSize, countStyle: .file)]
         let files = listing.files.count
         parts.append("\(files) file\(files == 1 ? "" : "s")")
         if listing.sizesKnown { parts.append("\(ByteCountFormatter.string(fromByteCount: listing.expandedSize, countStyle: .file)) when extracted") }

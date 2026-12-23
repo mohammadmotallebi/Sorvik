@@ -10,7 +10,10 @@ import Foundation
 
 public enum ArchiveFormat: String, CaseIterable, Identifiable, Sendable {
     case zip, sevenZip, rar, tar, tarGz, tarBz2, tarXz, tarZst, tarLz4, iso, cpio, xar, cab, lha
-    case gzip, bzip2, xz, zstd, appleArchive
+    case gzip, bzip2, xz, zstd, lzma, compress, appleArchive
+    case ar, rpm
+    /// Anything else 7-Zip can open (WIM, ARJ, CHM, MSI, installers, disk images…).
+    case other
 
     public var id: String { rawValue }
 
@@ -18,14 +21,95 @@ public enum ArchiveFormat: String, CaseIterable, Identifiable, Sendable {
     static let endings: [(String, ArchiveFormat)] = [
         (".tar.gz", .tarGz), (".tgz", .tarGz), (".tar.bz2", .tarBz2), (".tbz2", .tarBz2), (".tbz", .tarBz2),
         (".tar.xz", .tarXz), (".txz", .tarXz), (".tar.zst", .tarZst), (".tzst", .tarZst), (".tar.lz4", .tarLz4),
+        (".tar.lzma", .tar), (".tlz", .tar), (".tar.lz", .tar), (".tar.z", .tar), (".taz", .tar),
         (".zip", .zip), (".zipx", .zip), (".7z", .sevenZip), (".rar", .rar), (".tar", .tar), (".iso", .iso),
         (".cpio", .cpio), (".xar", .xar), (".cab", .cab), (".lha", .lha), (".lzh", .lha),
         (".gz", .gzip), (".bz2", .bzip2), (".xz", .xz), (".zst", .zstd), (".aar", .appleArchive),
+        (".lzma", .lzma), (".z", .compress), (".deb", .ar), (".ar", .ar), (".rpm", .rpm),
+        (".wim", .other), (".swm", .other), (".esd", .other), (".arj", .other), (".chm", .other), (".msi", .other),
+        (".exe", .other), (".squashfs", .other), (".vhd", .other), (".vhdx", .other), (".vmdk", .other), (".vdi", .other),
+        (".qcow2", .other),
     ]
 
     public static func detect(_ url: URL) -> ArchiveFormat? {
         let name = withoutPartNumber(url.lastPathComponent).lowercased()
         return endings.first { name.hasSuffix($0.0) && name.count > $0.0.count }?.1
+    }
+
+    /// True when the name or the first bytes say this is an archive. Quick, runs no tools.
+    public static func looksLikeArchive(_ url: URL) -> Bool { detect(url) != nil || sniff(url) != nil }
+
+    /// What the file starts with. Finds archives with a wrong or missing ending (.jar, .epub, "download").
+    public static func sniff(_ url: URL) -> ArchiveFormat? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        let head = [UInt8]((try? handle.read(upToCount: 512)) ?? Data())
+        func has(_ bytes: [UInt8], at offset: Int = 0) -> Bool {
+            head.count >= offset + bytes.count && Array(head[offset..<offset + bytes.count]) == bytes
+        }
+        func text(_ s: String, at offset: Int = 0) -> Bool { has(Array(s.utf8), at: offset) }
+        if text("PK\u{3}\u{4}") || text("PK\u{5}\u{6}") || text("PK\u{7}\u{8}") { return .zip }
+        if has([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]) { return .sevenZip }
+        if text("Rar!\u{1a}\u{7}") { return .rar }
+        if has([0x1f, 0x8b, 0x08]) { return .gzip }
+        if text("BZh"), head.count > 3, (0x31...0x39).contains(head[3]) { return .bzip2 }
+        if has([0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00]) { return .xz }
+        if has([0x28, 0xb5, 0x2f, 0xfd]) { return .zstd }
+        // compress: the third byte holds the code size, 9 to 16 bits
+        if has([0x1f, 0x9d]), head.count > 2, (9...16).contains(head[2] & 0x1f) { return .compress }
+        if text("ustar", at: 257) { return .tar }
+        if text("xar!") { return .xar }
+        if text("MSCF") { return .cab }
+        if text("AA01") || text("YAA1") || (text("pbz") && head.count > 3 && "ex4z-".utf8.contains(head[3])) { return .appleArchive }
+        if text("!<arch>\n") { return .ar }
+        if has([0xed, 0xab, 0xee, 0xdb]) { return .rpm }
+        if text("070701") || text("070702") || text("070707") { return .cpio }
+        if text("-lh", at: 2), has([0x2d], at: 6) { return .lha }
+        if text("MSWIM\0\0\0") || text("ITSF") || text("hsqs") { return .other }
+        // ARJ: header size, then file type 2 for the main header
+        if has([0x60, 0xea]), head.count > 10, head[10] == 2, (30...2600).contains(Int(head[2]) | Int(head[3]) << 8) { return .other }
+        try? handle.seek(toOffset: 32769)
+        if (try? handle.read(upToCount: 5)) == Data("CD001".utf8) { return .iso }
+        return nil
+    }
+
+    /// The format by name, checked against what the file really holds. A wrongly named file goes by its content.
+    public static func identify(_ url: URL, tools: ArchiveTools = .find()) async -> ArchiveFormat? {
+        let named = detect(url)
+        guard let found = sniff(url), found != named else { return named }
+        // a tar under a compressor starts like the compressor
+        if let named, named.isTar, found.isSingleFile { return named }
+        guard found.isSingleFile else { return found }
+        return await found.holdsTar(url, tools: tools) ? found.withTar : found
+    }
+
+    var isTar: Bool { [.tar, .tarGz, .tarBz2, .tarXz, .tarZst, .tarLz4].contains(self) }
+
+    private var withTar: ArchiveFormat {
+        switch self {
+        case .gzip: .tarGz
+        case .bzip2: .tarBz2
+        case .xz: .tarXz
+        case .zstd: .tarZst
+        default: .tar
+        }
+    }
+
+    /// Decompresses the first block and looks for a tar header.
+    private func holdsTar(_ url: URL, tools: ArchiveTools) async -> Bool {
+        let command: String
+        switch self {
+        case .gzip, .compress: command = "/usr/bin/gzip -dc \"$0\""
+        case .bzip2: command = "/usr/bin/bzip2 -dc \"$0\""
+        case .xz: command = "/usr/bin/compression_tool -decode -a lzma -i \"$0\""
+        case .zstd:
+            guard let zstd = tools.zstd else { return false }
+            command = "'\(zstd.path)' -dc \"$0\""
+        default: return false
+        }
+        let result = try? await ProcessRunner.run(URL(fileURLWithPath: "/bin/sh"),
+                                                  ["-c", command + " 2>/dev/null | /bin/dd bs=1 skip=257 count=5 2>/dev/null", url.path])
+        return result?.stdout.hasPrefix("ustar") == true
     }
 
     /// A split part's name as the whole archive's: "a.7z.001" → "a.7z", "a.part2.rar" / "a.r00" → "a.rar", "a.z01" → "a.zip".
@@ -66,15 +150,27 @@ public enum ArchiveFormat: String, CaseIterable, Identifiable, Sendable {
         case .bzip2: "bzip2"
         case .xz: "xz"
         case .zstd: "Zstandard"
+        case .lzma: "LZMA"
+        case .compress: "compress (.Z)"
         case .appleArchive: "Apple Archive"
+        case .ar: "ar archive"
+        case .rpm: "RPM package"
+        case .other: "Archive"
         }
     }
 
-    /// Virus scanners (ClamAV) can look inside these without extracting. Not inside zstd, LZ4 or Apple Archive.
-    public var scannerCanSeeInside: Bool { ![.tarZst, .zstd, .tarLz4, .appleArchive].contains(self) }
+    /// Virus scanners (ClamAV) can look inside these without extracting. Not inside zstd, LZ4, Apple Archive
+    /// or the less common kinds.
+    public var scannerCanSeeInside: Bool { ![.tarZst, .zstd, .tarLz4, .appleArchive, .lzma, .ar, .rpm, .other].contains(self) }
 
     /// One compressed file, not a bundle of files.
-    public var isSingleFile: Bool { [.gzip, .bzip2, .xz, .zstd].contains(self) }
+    public var isSingleFile: Bool { [.gzip, .bzip2, .xz, .zstd, .lzma, .compress].contains(self) }
+
+    /// Only 7-Zip opens these.
+    public var needsSevenZip: Bool { self == .other || self == .lzma }
+
+    /// The usual archive kinds. `.other` also covers programs and disk images, which a scan shouldn't treat as archives.
+    public var isCommon: Bool { self != .other }
 
     /// Formats Sorvik can create, in menu order.
     public static let creatable: [ArchiveFormat] = [.zip, .sevenZip, .tarGz, .tarXz, .tarBz2, .tarZst]
@@ -251,6 +347,8 @@ public enum ArchiveWarning: Sendable, Equatable {
     case encryptedNeeds7Zip
     /// Part of the archive couldn't be read; the list shows what could.
     case damaged
+    /// Some files are packed in a way only 7-Zip can unpack, and it isn't installed.
+    case someNeed7Zip
     /// The scan before extracting can't see inside, so Sorvik scans the files right after.
     case scannedAfterExtract(password: Bool, format: String)
 
@@ -270,6 +368,8 @@ public enum ArchiveWarning: Sendable, Equatable {
                 : format == "split"
                 ? "Split into parts, so virus scanners can't look inside before extracting. Sorvik scans the files right after extracting."
                 : "Virus scanners can't look inside \(format) files. Sorvik scans the files right after extracting."
+        case .someNeed7Zip:
+            "Some files here are packed in a way macOS's own tools can't unpack. Install 7-Zip with Homebrew: brew install sevenzip"
         case .damaged:
             "This archive is damaged. Some files may be missing from the list. Sorvik will extract as much as it can."
         case .encryptedNeeds7Zip:
@@ -279,7 +379,7 @@ public enum ArchiveWarning: Sendable, Equatable {
 
     public var isSerious: Bool {
         switch self {
-        case .runnable, .scannedAfterExtract, .damaged: false
+        case .runnable, .scannedAfterExtract, .damaged, .someNeed7Zip: false
         default: true
         }
     }
@@ -299,6 +399,12 @@ public struct ArchiveListing: Sendable {
     public var parts: ArchiveParts?
     /// The file the tools read: `url`, or a joined copy of a split archive.
     public var source: URL
+    /// 7-Zip listed it, so 7-Zip extracts it.
+    public var viaSevenZip = false
+    /// 7-Zip's name for the kind ("wim", "Nsis"), for kinds without their own format.
+    public var typeName: String?
+    /// Has files only 7-Zip can unpack, and 7-Zip is missing.
+    public var someNeedSevenZip = false
 
     public init(url: URL, format: ArchiveFormat, entries: [ArchiveEntry], archiveSize: Int64, encrypted: Bool, sizesKnown: Bool,
                 damaged: Bool = false, parts: ArchiveParts? = nil, source: URL? = nil) {
@@ -311,6 +417,12 @@ public struct ArchiveListing: Sendable {
         self.damaged = damaged
         self.parts = parts
         self.source = source ?? url
+    }
+
+    /// The kind to show: "ZIP", or 7-Zip's name for the rarer ones ("WIM").
+    public var kind: String {
+        guard format == .other, let typeName, !typeName.isEmpty else { return format.title }
+        return typeName.count <= 4 ? typeName.uppercased() : typeName
     }
 
     public var files: [ArchiveEntry] { entries.filter { $0.kind != .folder } }
@@ -335,8 +447,9 @@ public struct ArchiveListing: Sendable {
         var list: [ArchiveWarning] = []
         if damaged { list.append(.damaged) }
         if needsScanAfterExtract {
-            list.append(.scannedAfterExtract(password: encrypted, format: parts != nil ? "split" : format.title))
+            list.append(.scannedAfterExtract(password: encrypted, format: parts != nil ? "split" : kind))
         }
+        if someNeedSevenZip { list.append(.someNeed7Zip) }
         let unsafe = entries.filter(\.isUnsafe).count
         if unsafe > 0 { list.append(.unsafePaths(unsafe)) }
         let links = entries.filter(\.linkLeavesFolder).count
@@ -399,8 +512,12 @@ public struct ArchiveReader: Sendable {
     /// Lists `url`. Any part of a split archive opens the whole set; `joined` is a joined copy of it
     /// (from `ArchiveJoiner`), needed when 7-Zip isn't installed.
     public func list(_ url: URL, joined: URL? = nil) async throws -> ArchiveListing {
-        guard let format = ArchiveFormat.detect(url) else { throw ArchiveError.unknownFormat }
+        if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true { throw ArchiveError.unknownFormat }
         let parts = ArchiveParts.find(url)
+        // later parts of a split archive start mid-file, so only the name says what they are
+        let known = parts != nil ? ArchiveFormat.detect(url) : await ArchiveFormat.identify(url, tools: tools)
+        // 7-Zip knows many more kinds than the names here, so it gets a try at anything
+        guard let format = known ?? (tools.sevenZip != nil ? .other : nil) else { throw ArchiveError.unknownFormat }
         if let parts {
             if !parts.missing.isEmpty { throw ArchiveError.missingParts(parts.missing) }
             if parts.cutShort { throw ArchiveError.partsCutShort }
@@ -415,6 +532,7 @@ public struct ArchiveReader: Sendable {
                                      parts: parts, source: url)
 
         if let tool = format.requiredTool, !tools.has(tool) { throw ArchiveError.needsTool(tool.rawValue) }
+        if format.needsSevenZip, tools.sevenZip == nil { throw ArchiveError.needsTool("7-Zip") }
         if format.isSingleFile {
             listing.entries = [ArchiveEntry(path: ArchiveFormat.baseName(url), kind: .file, size: 0, executable: false)]
             listing.sizesKnown = false
@@ -429,19 +547,20 @@ public struct ArchiveReader: Sendable {
             listing.sizesKnown = false
             return listing
         }
-        if let sevenZip = tools.sevenZip, format == .sevenZip || format == .rar || (parts != nil && joined == nil) {
-            let result = try await ProcessRunner.run(sevenZip, ["l", "-slt", "-ba", "-p", url.path], environment: tools.environment)
-            let text = result.stdout + result.stderr
-            if text.contains("Wrong password") || text.contains("Can not open encrypted archive") {
-                listing.encrypted = true
-                return listing
+        var zip: (encrypted: Bool, needsSevenZip: Bool) = (false, false)
+        if format == .zip {
+            zip = ZipInspector.look(url)
+            listing.someNeedSevenZip = zip.needsSevenZip && tools.sevenZip == nil
+        }
+        if let sevenZip = tools.sevenZip,
+           format == .sevenZip || format == .rar || format == .other || zip.needsSevenZip || (parts != nil && joined == nil) {
+            do {
+                return try await listWithSevenZip(sevenZip, listing)
+            } catch let error as ArchiveError {
+                // nothing said this was an archive, and 7-Zip agrees
+                if known == nil, case .failed = error { throw ArchiveError.unknownFormat }
+                throw error
             }
-            let parsed = Self.parseSevenZip(result.stdout)
-            guard result.exitCode == 0 || !parsed.entries.isEmpty else { throw ArchiveError.failed(Self.reason(text) ?? "Couldn't read the archive.") }
-            listing.entries = parsed.entries
-            listing.encrypted = parsed.encrypted
-            listing.damaged = result.exitCode != 0
-            return listing
         }
         // A dummy password stops bsdtar from asking for one forever; names are readable without it.
         let result = try await ProcessRunner.run(tools.bsdtar, ["-tvf", url.path, "--passphrase", "-"], environment: tools.environment)
@@ -454,6 +573,11 @@ public struct ArchiveReader: Sendable {
             }
             // a damaged archive still lists everything before the damage
             let partial = Self.parseBsdtar(result.stdout)
+            // 7-Zip reads some files macOS's tools can't
+            if let sevenZip = tools.sevenZip, let better = try? await listWithSevenZip(sevenZip, listing),
+               !better.damaged || better.entries.count > partial.count {
+                return better
+            }
             guard !partial.isEmpty else {
                 let why = Self.reason(result.stderr) ?? "Couldn't read the archive."
                 // libarchive misreads some valid 7z/RAR files (e.g. 7z with permissions on only some entries)
@@ -464,12 +588,39 @@ public struct ArchiveReader: Sendable {
             }
             listing.entries = partial
             listing.damaged = true
-            if format == .zip { listing.encrypted = ZipInspector.isEncrypted(url) }
+            listing.encrypted = zip.encrypted
             return listing
         }
         listing.entries = Self.parseBsdtar(result.stdout)
-        if format == .zip { listing.encrypted = ZipInspector.isEncrypted(url) }
+        listing.encrypted = zip.encrypted
         return listing
+    }
+
+    /// Fills `listing` from `7zz l -slt`. Throws `.failed` when 7-Zip can't read the file at all.
+    private func listWithSevenZip(_ sevenZip: URL, _ listing: ArchiveListing) async throws -> ArchiveListing {
+        var listing = listing
+        listing.viaSevenZip = true
+        let result = try await ProcessRunner.run(sevenZip, ["l", "-slt", "-p", listing.source.path], environment: tools.environment)
+        let text = result.stdout + result.stderr
+        if text.contains("Wrong password") || text.contains("open encrypted archive") {
+            listing.encrypted = true
+            return listing
+        }
+        let (header, body) = Self.splitSevenZip(result.stdout)
+        let parsed = Self.parseSevenZip(body)
+        guard result.exitCode == 0 || !parsed.entries.isEmpty else { throw ArchiveError.failed(Self.reason(text) ?? "Couldn't read the archive.") }
+        listing.entries = parsed.entries
+        listing.encrypted = parsed.encrypted
+        listing.damaged = result.exitCode != 0
+        listing.typeName = header.split(separator: "\n").last { $0.hasPrefix("Type = ") }.map { String($0.dropFirst(7)) }
+        listing.sizesKnown = parsed.entries.contains { $0.size > 0 } || !parsed.entries.contains { $0.kind == .file }
+        return listing
+    }
+
+    /// `7zz l -slt` prints facts about the archive, a line of dashes, then the entries.
+    static func splitSevenZip(_ text: String) -> (header: String, entries: String) {
+        guard let line = text.range(of: "\n----------\n") else { return (text, "") }
+        return (String(text[..<line.lowerBound]), String(text[line.upperBound...]))
     }
 
     /// Parses `bsdtar -tv` lines: "-rw-r--r--  0 501  20  6 Dec  2 17:59 ./a.txt".
@@ -543,7 +694,7 @@ public struct ArchiveReader: Sendable {
     /// The useful part of a tool's error output.
     static func reason(_ text: String) -> String? {
         let lines = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && !$0.contains("Error exit delayed") }
+            .filter { !$0.isEmpty && !$0.contains("Error exit delayed") && !$0.hasPrefix("Errors:") }
         let picked = lines.last { $0.lowercased().contains("error") } ?? lines.last
         return picked?.replacingOccurrences(of: "bsdtar: ", with: "")
     }
@@ -551,41 +702,66 @@ public struct ArchiveReader: Sendable {
 
 /// Reads a ZIP's central directory to see whether any entry has a password.
 enum ZipInspector {
-    static func isEncrypted(_ url: URL) -> Bool {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+    /// Methods macOS's bsdtar unpacks: stored, deflate, bzip2, LZMA, xz, PPMd, and AES (which wraps one of them).
+    static let builtInMethods: Set<Int> = [0, 8, 12, 14, 95, 98, 99]
+
+    static func isEncrypted(_ url: URL) -> Bool { look(url).encrypted }
+
+    /// Whether any entry has a password, and whether any uses a method only 7-Zip unpacks (Deflate64, Zstandard…).
+    static func look(_ url: URL) -> (encrypted: Bool, needsSevenZip: Bool) {
+        var encrypted = false, odd = false
+        walk(url) { flags, method in
+            if flags & 1 == 1 { encrypted = true }
+            if !builtInMethods.contains(method) { odd = true }
+        }
+        return (encrypted, odd)
+    }
+
+    /// Calls `each` with the flags and method of every entry in the central directory.
+    private static func walk(_ url: URL, _ each: (Int, Int) -> Void) {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return }
         defer { try? handle.close() }
-        guard let size = try? handle.seekToEnd(), size >= 22 else { return false }
+        guard let size = try? handle.seekToEnd(), size >= 22 else { return }
         // The end record is in the last 64 KB + 22 bytes.
         let tail = min(size, 65_557)
         try? handle.seek(toOffset: size - tail)
-        guard let data = try? handle.read(upToCount: Int(tail)) else { return false }
+        guard let data = try? handle.read(upToCount: Int(tail)) else { return }
         let bytes = [UInt8](data)
         guard let end = stride(from: bytes.count - 22, through: 0, by: -1).first(where: {
             bytes[$0] == 0x50 && bytes[$0 + 1] == 0x4b && bytes[$0 + 2] == 0x05 && bytes[$0 + 3] == 0x06
-        }) else { return false }
+        }) else { return }
         func u16(_ b: [UInt8], _ i: Int) -> Int { Int(b[i]) | Int(b[i + 1]) << 8 }
         func u32(_ b: [UInt8], _ i: Int) -> UInt64 { UInt64(u16(b, i)) | UInt64(u16(b, i + 2)) << 16 }
-        let count = u16(bytes, end + 10)
-        let dirSize = u32(bytes, end + 12)
+        func u64(_ b: [UInt8], _ i: Int) -> UInt64 { u32(b, i) | u32(b, i + 4) << 32 }
+        var count = u16(bytes, end + 10)
+        var dirSize = u32(bytes, end + 12)
         var dirOffset = u32(bytes, end + 16)
+        // big archives (ZIP64) keep the real numbers in a second record, found through a locator right before this one
+        if end >= 20, bytes[end - 20] == 0x50, bytes[end - 19] == 0x4b, bytes[end - 18] == 0x06, bytes[end - 17] == 0x07 {
+            let at = u64(bytes, end - 12)
+            if at < size, (try? handle.seek(toOffset: at)) != nil, let record = (try? handle.read(upToCount: 56)).map({ [UInt8]($0) }),
+               record.count == 56, record[0] == 0x50, record[1] == 0x4b, record[2] == 0x06, record[3] == 0x06 {
+                count = Int(min(u64(record, 32), 10_000_000))
+                dirSize = u64(record, 40)
+                dirOffset = u64(record, 48)
+            }
+        }
         // split ZIP parts put together: the stored offset is per part, but the directory sits right before the end record
         let endAt = size - tail + UInt64(end)
         if dirSize <= endAt {
             let i = end - Int(dirSize)
             if i >= 0, bytes[i] == 0x50, bytes[i + 1] == 0x4b, bytes[i + 2] == 0x01, bytes[i + 3] == 0x02 { dirOffset = endAt - dirSize }
         }
-        // ZIP64 archives put 0xFFFFFFFF here; read just the first entry then.
-        guard dirOffset < size, dirSize < 64_000_000 else { return false }
+        guard dirOffset < size, dirSize < 64_000_000 else { return }
         try? handle.seek(toOffset: dirOffset)
-        guard let dirData = try? handle.read(upToCount: Int(min(dirSize, size - dirOffset))) else { return false }
+        guard let dirData = try? handle.read(upToCount: Int(min(dirSize, size - dirOffset))) else { return }
         let dir = [UInt8](dirData)
         var i = 0
         for _ in 0..<max(count, 1) {
             guard i + 46 <= dir.count, dir[i] == 0x50, dir[i + 1] == 0x4b, dir[i + 2] == 0x01, dir[i + 3] == 0x02 else { break }
-            if u16(dir, i + 8) & 1 == 1 { return true }
+            each(u16(dir, i + 8), u16(dir, i + 10))
             i += 46 + u16(dir, i + 28) + u16(dir, i + 30) + u16(dir, i + 32)
         }
-        return false
     }
 }
 
@@ -604,7 +780,9 @@ public struct ArchiveExtractor: Sendable {
                         progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> ArchiveExtraction {
         let format = listing.format
         if let tool = format.requiredTool, !tools.has(tool) { throw ArchiveError.needsTool(tool.rawValue) }
-        let usesSevenZip = tools.sevenZip != nil && (format == .sevenZip || format == .rar || listing.source == listing.parts?.first)
+        if format.needsSevenZip, tools.sevenZip == nil { throw ArchiveError.needsTool("7-Zip") }
+        let usesSevenZip = tools.sevenZip != nil
+            && (listing.viaSevenZip || format == .sevenZip || format == .rar || listing.source == listing.parts?.first)
         if let parts = listing.parts, !usesSevenZip, listing.source == parts.first { throw ArchiveError.needsTool("7-Zip") }
         if listing.encrypted {
             if (format == .sevenZip || format == .rar) && !usesSevenZip { throw ArchiveError.encryptedNeeds7Zip }
@@ -622,7 +800,6 @@ public struct ArchiveExtractor: Sendable {
         var keep = false
         defer { if !keep { try? fm.removeItem(at: folder) } }
 
-        let env = tools.environment
         // tools report per file (or not at all), so one big file would stall the bar; bytes on disk keep it moving
         let bar = ProgressBar(progress)
         let progress: @Sendable (Double) -> Void = { bar.report($0) }
@@ -633,7 +810,7 @@ public struct ArchiveExtractor: Sendable {
         var failed = Set<String>()
         var trouble = ""
         switch format {
-        case .gzip, .bzip2, .xz, .zstd:
+        case .gzip, .bzip2, .xz, .zstd, .lzma, .compress:
             let out = folder.appendingPathComponent(ArchiveFormat.baseName(listing.url))
             let result = try await Self.decompressSingle(format, listing.source, to: out, tools: tools)
             try Self.check(result, format: format, usesSevenZip: false, staging: folder, picked: false)
@@ -643,21 +820,29 @@ public struct ArchiveExtractor: Sendable {
         default:
             let wanted = Self.wanted(listing, only: only)
             if usesSevenZip, let sevenZip = tools.sevenZip {
-                // 7-Zip goes on past broken files by itself
-                let result = try await ProcessRunner.run(sevenZip, ["x", listing.source.path, "-o" + folder.path, "-p" + (password ?? ""), "-y", "-bsp1", "-bso0", "-bse1"]
-                    + (only ?? []), collectStdout: true, environment: env, mergeStderr: true) { line in
-                    if let percent = line.firstMatch(of: #/(\d+)%/#).flatMap({ Double($0.1) }) { progress(percent / 100) }
-                }
-                try Self.checkPassword(result)
-                if result.exitCode != 0 {
-                    trouble = result.stdout + result.stderr
-                    failed = Self.sevenZipFailures(trouble, known: Set(wanted.map(\.archivePath)))
-                }
+                // 7-Zip would put "../x" inside the folder under another name; name the safe entries so those stay out
+                let names = only ?? (listing.entries.contains(where: \.isUnsafe) ? listing.entries.filter { !$0.isUnsafe }.map(\.path) : nil)
+                (failed, trouble) = try await extractWithSevenZip(sevenZip, listing, into: folder, names: names, wanted: wanted,
+                                                                  password: password, progress: progress)
             } else {
                 (failed, trouble) = try await extractWithBsdtar(listing, into: folder, only: only, wanted: wanted, password: password, progress: progress)
             }
             if !trouble.isEmpty { failed.formUnion(Self.incomplete(wanted, in: folder)) }
             for name in failed { try? fm.removeItem(at: folder.appendingPathComponent(name)) }
+            // what macOS's tools couldn't unpack, 7-Zip often can (Deflate64 ZIPs, some CAB and LHA files)
+            if !usesSevenZip, !failed.isEmpty {
+                if let sevenZip = tools.sevenZip {
+                    let byArchivePath = Dictionary(listing.entries.map { ($0.archivePath, $0) }, uniquingKeysWith: { a, _ in a })
+                    let again = failed.compactMap { byArchivePath[$0] }
+                    let (stillFailed, more) = try await extractWithSevenZip(sevenZip, listing, into: folder, names: again.map(\.path), wanted: again,
+                                                                           password: password, progress: { _ in })
+                    failed = stillFailed.union(Self.incomplete(again, in: folder))
+                    if failed.isEmpty { trouble = "" } else { trouble += more }
+                    for name in failed { try? fm.removeItem(at: folder.appendingPathComponent(name)) }
+                } else {
+                    trouble += "\n7-Zip may be able to open this. Install it with Homebrew: brew install sevenzip"
+                }
+            }
         }
         watcher?.cancel()
         progress(1)
@@ -670,6 +855,27 @@ public struct ArchiveExtractor: Sendable {
         Quarantine.copy(from: listing.url, to: folder)
         let byArchivePath = Dictionary(listing.entries.map { ($0.archivePath, $0.path) }, uniquingKeysWith: { a, _ in a })
         return ArchiveExtraction(url: folder, failed: failed.map { byArchivePath[$0] ?? $0 }.sorted())
+    }
+
+    /// 7-Zip goes on past broken files by itself. `names` picks entries (paths as listed); nil means everything.
+    /// Returns broken names and the error text.
+    private func extractWithSevenZip(_ sevenZip: URL, _ listing: ArchiveListing, into folder: URL, names: [String]?, wanted: [ArchiveEntry],
+                                     password: String?, progress: @escaping @Sendable (Double) -> Void) async throws -> (Set<String>, String) {
+        var args = ["x", listing.source.path, "-o" + folder.path, "-p" + (password ?? ""), "-y", "-bsp1", "-bso0", "-bse1"]
+        let listFile = FileManager.default.temporaryDirectory.appendingPathComponent("sorvik-extract-\(UUID().uuidString).txt")
+        defer { try? FileManager.default.removeItem(at: listFile) }
+        if let names {
+            // a list file has no length limit; -spd takes names as they are, so "*" and "?" in a name pick nothing else
+            try Data(names.joined(separator: "\n").utf8).write(to: listFile)
+            args += ["-spd", "-i@" + listFile.path]
+        }
+        let result = try await ProcessRunner.run(sevenZip, args, collectStdout: true, environment: tools.environment, mergeStderr: true) { line in
+            if let percent = line.firstMatch(of: #/(\d+)%/#).flatMap({ Double($0.1) }) { progress(percent / 100) }
+        }
+        try Self.checkPassword(result)
+        guard result.exitCode != 0 else { return ([], "") }
+        let trouble = result.stdout + result.stderr
+        return (Self.sevenZipFailures(trouble, known: Set(wanted.map(\.archivePath))), trouble)
     }
 
     /// bsdtar stops at the first entry it can't decompress, so this runs it again for what's left,
@@ -717,9 +923,12 @@ public struct ArchiveExtractor: Sendable {
         case .zstd:
             guard let zstd = tools.zstd else { throw ArchiveError.needsTool("zstd") }
             return try await ProcessRunner.run(zstd, ["-d", "-q", "-o", out.path, source.path])
+        case .lzma:
+            guard let sevenZip = tools.sevenZip else { throw ArchiveError.needsTool("7-Zip") }
+            return try await ProcessRunner.run(URL(fileURLWithPath: "/bin/sh"), ["-c", "exec \"$0\" e -so \"$1\" > \"$2\"", sevenZip.path, source.path, out.path])
         default:
-            // gzip and bzip2 write to stdout; `exec` lets a cancel stop the tool itself.
-            let tool = format == .gzip ? "/usr/bin/gzip" : "/usr/bin/bzip2"
+            // gzip (which also reads .Z) and bzip2 write to stdout; `exec` lets a cancel stop the tool itself.
+            let tool = format == .bzip2 ? "/usr/bin/bzip2" : "/usr/bin/gzip"
             return try await ProcessRunner.run(URL(fileURLWithPath: "/bin/sh"), ["-c", "exec \"$0\" -dc \"$1\" > \"$2\"", tool, source.path, out.path])
         }
     }
