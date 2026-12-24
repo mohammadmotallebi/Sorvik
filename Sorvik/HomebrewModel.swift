@@ -12,6 +12,7 @@ final class HomebrewModel {
         case updates = "Updates"
         case find = "Find"
         case services = "Services"
+        case security = "Security"
         case upkeep = "Upkeep"
 
         var id: String { rawValue }
@@ -44,12 +45,22 @@ final class HomebrewModel {
     private(set) var searchProblem: String?
     private(set) var isSearching = false
 
+    private(set) var security: BrewSecurityReport?
+    private(set) var securityDate: Date?
+    private(set) var securityProblem: String?
+    private(set) var isCheckingSecurity = false
+    /// Packages changed after the check started, so its results may be wrong now.
+    var isSecurityOutdated: Bool { security != nil && changeCount != checkedAtChange }
+
     var pending: Pending?
     var details: BrewPackage?
     private(set) var running: BrewAction?
     private(set) var output: [String] = []
     private(set) var result: ToolResult?
 
+    private var changeCount = 0
+    private var checkedAtChange = 0
+    @ObservationIgnored private var securityTask: Task<Void, Never>?
     @ObservationIgnored private var reloadAgain = false
     @ObservationIgnored var packagesChanged: (() -> Void)?
     @ObservationIgnored private var runTask: Task<Void, Never>?
@@ -137,6 +148,37 @@ final class HomebrewModel {
         }
     }
 
+    /// Goes online, so it only runs when the user asks for it.
+    func checkSecurity() {
+        guard !isCheckingSecurity, let brew = Homebrew() else { return }
+        isCheckingSecurity = true
+        securityProblem = nil
+        let changes = changeCount
+        securityTask = Task {
+            do {
+                let fresh = try await brew.checkSecurity()
+                security = fresh
+                securityDate = Date()
+                checkedAtChange = changes
+                FileLogger.shared.info("Homebrew security: \(fresh.checked) checked, \(fresh.affected.count) affected, \(fresh.unchecked.count) not checked")
+            } catch is CancellationError {
+                FileLogger.shared.info("Homebrew security: stopped")
+            } catch {
+                securityProblem = error.localizedDescription
+                FileLogger.shared.info("Homebrew security: \(error.localizedDescription)")
+            }
+            isCheckingSecurity = false
+            securityTask = nil
+        }
+    }
+
+    func stopSecurityCheck() { securityTask?.cancel() }
+
+    /// Only command-line tools are checked, and an app can share the name.
+    func package(for finding: BrewFinding) -> BrewPackage? {
+        report?.packages.first { $0.kind == .formula && $0.fullName == finding.name }
+    }
+
     // MARK: Changing
 
     /// Shows what the action would do and waits for OK. Small, easily undone actions run right away.
@@ -189,6 +231,7 @@ final class HomebrewModel {
                 result = ToolResult(kind: .failed, text: error.localizedDescription)
             }
             if let result { FileLogger.shared.info("Homebrew: \(result.text)") }
+            if action.changesPackages { changeCount += 1 }
             running = nil
             Self.runningTitle = nil
             runTask = nil
@@ -296,6 +339,13 @@ extension BrewAction {
         case .cleanup: "Cleaned up."
         case .autoremove: "Removed unused packages."
         case .doctor: "Homebrew found no problems."
+        }
+    }
+
+    var changesPackages: Bool {
+        switch self {
+        case .install, .uninstall, .upgrade, .upgradeAll, .autoremove: true
+        case .pin, .unpin, .service, .update, .cleanup, .doctor: false
         }
     }
 

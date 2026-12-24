@@ -1,7 +1,7 @@
 import SorvikCore
 import SwiftUI
 
-/// The Homebrew section: installed packages, updates, search, services and upkeep.
+/// The Homebrew section: installed packages, updates, search, services, security and upkeep.
 struct HomebrewView: View {
     @Environment(AppState.self) private var state
 
@@ -28,6 +28,7 @@ struct HomebrewView: View {
                 case .updates: UpdatesTab(model: model)
                 case .find: FindTab(model: model)
                 case .services: ServicesTab(model: model)
+                case .security: BrewSecurityTab(model: model)
                 case .upkeep: UpkeepTab(model: model)
                 }
             } else if let problem = model.problem {
@@ -50,7 +51,10 @@ struct HomebrewView: View {
 
     private func title(_ tab: HomebrewModel.Tab, _ model: HomebrewModel) -> String {
         let updates = model.report?.updatable.count ?? 0
-        return tab == .updates && updates > 0 ? "Updates (\(updates))" : tab.rawValue
+        let affected = model.security?.affected.count ?? 0
+        if tab == .updates, updates > 0 { return "Updates (\(updates))" }
+        if tab == .security, affected > 0 { return "Security (\(affected))" }
+        return tab.rawValue
     }
 
     private func header(_ model: HomebrewModel) -> some View {

@@ -36,7 +36,7 @@ Sorvik is an **on-demand** malware scanner for your own Mac. By default it runs 
 - **System**: your Mac, battery health, charger, storage, USB and Thunderbolt, Wi-Fi, network, Bluetooth and displays in one place, plus a **drive speed test**
 - **Drives**: see disks and partitions; mount, eject, rename, First Aid, and erase or partition external drives
 - **Archives**: look inside, extract and create ZIP, 7z, tar, gz and more, scan the files inside, and use "Extract with Sorvik" from Finder's right-click menu
-- **Homebrew**: see, update, find, install and remove packages, and start or stop their services
+- **Homebrew**: see, update, find, install and remove packages, start or stop their services, and check for known security problems
 - **Node**: see, update, find, install and remove global npm, yarn and pnpm packages, for every Node on your Mac
 - **Quarantine**: move a flagged item into a locked folder instead of the Trash, and restore it exactly where it was
 - **Startup Items scan**: lists everything set to start automatically (launch agents and daemons, privileged helpers, shell startup files, plug-ins, cron) and flags risky ones
@@ -483,6 +483,12 @@ It runs your own `brew`, so Terminal and Sorvik always agree. Sorvik doesn't ins
 - **Find**: search and install. **Uninstall** is in a package's ⋯ menu.
 - **Services**: start, stop and restart things like databases. Services that run as root need your password, so
   Sorvik copies the command for Terminal.
+- **Security**: look for known security problems in your packages with `brew vulns`. It runs only when you click
+  **Check Now**, because it goes online: Homebrew sends each package's source address and version to
+  [OSV.dev](https://osv.dev), and may ask GitHub or the project's own site about fixes. You see how serious each
+  problem is, whether a fix is out, and an **Update…** button when Homebrew has a newer version. Apps, packages
+  from untrusted taps and packages with no known source can't be checked, and Sorvik lists them. Finding nothing
+  doesn't prove a package is safe.
 - **Upkeep**: delete old versions and downloads, remove unused packages, and run `brew doctor`.
 - Before it installs, updates or removes anything, Sorvik shows what Homebrew says it would do and waits for your OK.
 - Homebrew skips packages from taps you haven't trusted. They are listed with a **tap not trusted** mark.

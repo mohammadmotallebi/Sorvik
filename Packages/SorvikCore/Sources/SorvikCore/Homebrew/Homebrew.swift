@@ -214,7 +214,7 @@ public struct Homebrew: Sendable {
         return env
     }
 
-    private func read(_ arguments: [String]) async throws -> ProcessResult {
+    func read(_ arguments: [String]) async throws -> ProcessResult {
         try await ProcessRunner.run(brew, arguments, environment: environment, stopsChildren: true)
     }
 

@@ -2,6 +2,12 @@
 
 All notable changes to Sorvik (called MacScan up to 1.3) are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### New
+- **Security** tab in Homebrew: checks your packages for known security problems with `brew vulns`. It goes
+  online (OSV.dev), so it only runs when you click **Check Now**.
+
 ## [1.7] - 2026-12-24
 
 ### New
