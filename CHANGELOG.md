@@ -2,6 +2,22 @@
 
 All notable changes to Sorvik (called MacScan up to 1.3) are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [1.7] - 2026-12-24
+
+### New
+- **Homebrew** section (⇧⌘H): see, update, find, install and remove packages, start and stop services,
+  and clean up old versions. Sorvik shows what Homebrew would do and waits for your OK.
+- **Node** section (⇧⌘T): see, update, find, install and remove global npm, yarn 1 and pnpm packages, for
+  every Node on your Mac. You see the command and OK it first. It can also clean the caches. Packages inside
+  your projects are never touched.
+- **More archive kinds** with 7-Zip installed: Deflate64 ZIPs, WIM, ARJ, CHM, MSI, Windows installers,
+  `.lzma` and disk images.
+
+### Changed
+- Archives looks at the file itself, so a ZIP with a wrong or missing ending still opens. `.jar`, `.apk`,
+  `.epub` and other ZIP-based files open too.
+- Sorvik asks before quitting while Homebrew or a Node tool is still working.
+
 ## [1.6] - 2026-12-21
 
 ### New

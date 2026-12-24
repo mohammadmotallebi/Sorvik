@@ -37,7 +37,7 @@ Sorvik is an **on-demand** malware scanner for your own Mac. By default it runs 
 - **Drives**: see disks and partitions; mount, eject, rename, First Aid, and erase or partition external drives
 - **Archives**: look inside, extract and create ZIP, 7z, tar, gz and more, scan the files inside, and use "Extract with Sorvik" from Finder's right-click menu
 - **Homebrew**: see, update, find, install and remove packages, and start or stop their services
-- **Node**: the same for global npm, yarn and pnpm packages, for every Node on your Mac
+- **Node**: see, update, find, install and remove global npm, yarn and pnpm packages, for every Node on your Mac
 - **Quarantine**: move a flagged item into a locked folder instead of the Trash, and restore it exactly where it was
 - **Startup Items scan**: lists everything set to start automatically (launch agents and daemons, privileged helpers, shell startup files, plug-ins, cron) and flags risky ones
 - **Optional VirusTotal hash lookup** with *your own* API key. Only SHA-256 hashes are sent, files are never uploaded.
