@@ -5,6 +5,8 @@ All notable changes to Sorvik (called MacScan up to 1.3) are listed here. Versio
 ## [Unreleased]
 
 ### New
+- **Ports** section (⇧⌘O): see which program is using a port, check if a port is free, and stop the program
+  to free it. Sorvik asks first, and never stops parts of macOS.
 - **Security** tab in Homebrew: checks your packages for known security problems with `brew vulns`. It goes
   online (OSV.dev), so it only runs when you click **Check Now**.
 

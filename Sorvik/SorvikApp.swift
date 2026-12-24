@@ -115,6 +115,12 @@ struct SorvikApp: App {
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(state.network.isChecking)
+                Button("Show Ports") {
+                    state.selectedSection = .ports
+                    state.ports.refresh()
+                }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .disabled(state.ports.isChecking || state.ports.stopping != nil)
                 Button("Install an App…") {
                     state.selectedSection = .install
                     state.installer.choose(state: state)

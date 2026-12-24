@@ -32,6 +32,7 @@ Sorvik is an **on-demand** malware scanner for your own Mac. By default it runs 
 - **Security check**: shows whether macOS's own protections (SIP, Gatekeeper, FileVault, firewall, XProtect, updates, screen lock, sharing) are on, and looks for signs of tampering (hosts file, DNS, proxy, profiles, trusted certificates, sudo rules)
 - **Privacy permissions**: shows which apps can use your camera, microphone, screen and files, and points out the ones worth a look
 - **Network**: shows which programs are talking to other computers right now and which accept connections, and points out untrusted ones
+- **Ports**: see which program is using a port, check if a port is free, and stop the program to free it
 - **Monitor**: live CPU, memory, GPU, network and disk use, with the busiest apps
 - **System**: your Mac, battery health, charger, storage, USB and Thunderbolt, Wi-Fi, network, Bluetooth and displays in one place, plus a **drive speed test**
 - **Drives**: see disks and partitions; mount, eject, rename, First Aid, and erase or partition external drives
@@ -375,6 +376,22 @@ addresses and ports.
 macOS's own programs are hidden unless something about them is worth a look (**Hide macOS**). Homebrew and
 MacPorts builds aren't marked for being ad-hoc signed. UDP ports open on all interfaces are listed but not
 marked; they are mostly local discovery such as Bonjour.
+
+### Ports
+
+**Ports** in the sidebar (⇧⌘O) has one row for each port a program is listening on: the program, its process
+ID and folder, and whether only this Mac or other computers too can reach it. The service name on a row is
+what usually runs on that port, not a check of what is there.
+
+- **Search** by port, program or folder. It also finds rows the filters hide. Type a port number to see
+  if it is free, even when the program using it belongs to another user.
+- **Stop…** closes the program that holds the port. Sorvik asks first and tells you which other ports close
+  with it. Apps are asked to quit; other programs get a normal stop signal. If that doesn't work, Sorvik offers
+  **Force Stop**. It checks that it is still the same program right before stopping it.
+- Parts of macOS and programs started by another user or an administrator can't be stopped here.
+- Services that Homebrew or macOS keeps running may start again. Sorvik tells you when that happens.
+
+It lists only your own programs, never goes online, and doesn't change the firewall.
 
 Sorvik never blocks or closes anything, and it doesn't look up host names, so the check never goes online.
 Without administrator rights only your own programs are visible.
@@ -748,6 +765,7 @@ Packages/SorvikCore/         All scanning logic (Swift package, testable with `s
     Security/                 SecurityPosture (status of macOS's own protections)
     Privacy/                  PrivacyAudit (which apps have which privacy permissions)
     Network/                  NetworkScanner (which programs use the network right now)
+    Ports/                    PortScanner (which program holds a port), PortStopper, PortAvailability
     Scanning/                 FileEnumerator, Persistence (startup items), StartupChanges, RunningProcesses, BrowserExtensions, Mach-O detection, ScanCoordinator
     Background/               BackgroundAgent (launchd plists), DownloadsTracker, BackgroundScanWorker (headless mode)
     Support/                  ProcessRunner (cancellable), ToolLocator, FileLogger, Keychain, hashing

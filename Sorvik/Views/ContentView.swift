@@ -21,6 +21,8 @@ struct ContentView: View {
                         .tag(AppSection.privacy)
                     SidebarRow(title: "Network", symbol: "network", color: .green)
                         .tag(AppSection.network)
+                    SidebarRow(title: "Ports", symbol: "powerplug.fill", color: .blue)
+                        .tag(AppSection.ports)
                     SidebarRow(title: "Battery", symbol: "battery.75percent", color: .yellow)
                         .tag(AppSection.battery)
                     SidebarRow(title: "Monitor", symbol: "gauge.with.dots.needle.67percent", color: .red)
@@ -75,6 +77,7 @@ struct ContentView: View {
                 case .security: SecurityView()
                 case .privacy: PrivacyView()
                 case .network: NetworkView()
+                case .ports: PortsView()
                 case .battery: BatteryView()
                 case .monitor: MonitorView()
                 case .system: SystemInfoView()
@@ -105,7 +108,7 @@ struct ContentView: View {
                     return true
                 }
                 // These sections have nothing to drop onto.
-                if [.security, .privacy, .network, .battery, .monitor, .system, .drives, .homebrew, .node, .quarantine].contains(state.selectedSection) { return false }
+                if [.security, .privacy, .network, .ports, .battery, .monitor, .system, .drives, .homebrew, .node, .quarantine].contains(state.selectedSection) { return false }
                 guard !state.isScanning else { return false }
                 state.scan(urls: urls)
                 return true

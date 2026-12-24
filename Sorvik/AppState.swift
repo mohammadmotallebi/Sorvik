@@ -16,6 +16,7 @@ enum AppSection: Hashable {
     case security
     case privacy
     case network
+    case ports
     case battery
     case monitor
     case system
@@ -126,6 +127,7 @@ final class AppState {
     let security = SecurityModel()
     let privacy = PrivacyModel()
     let network = NetworkModel()
+    let ports = PortsModel()
     let battery = BatteryModel()
     let monitor = MonitorModel()
     let systemInfo = SystemInfoModel()
