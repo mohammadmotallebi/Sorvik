@@ -37,6 +37,7 @@ Sorvik is an **on-demand** malware scanner for your own Mac. By default it runs 
 - **Drives**: see disks and partitions; mount, eject, rename, First Aid, and erase or partition external drives
 - **Archives**: look inside, extract and create ZIP, 7z, tar, gz and more, scan the files inside, and use "Extract with Sorvik" from Finder's right-click menu
 - **Homebrew**: see, update, find, install and remove packages, and start or stop their services
+- **Node**: the same for global npm, yarn and pnpm packages, for every Node on your Mac
 - **Quarantine**: move a flagged item into a locked folder instead of the Trash, and restore it exactly where it was
 - **Startup Items scan**: lists everything set to start automatically (launch agents and daemons, privileged helpers, shell startup files, plug-ins, cron) and flags risky ones
 - **Optional VirusTotal hash lookup** with *your own* API key. Only SHA-256 hashes are sent, files are never uploaded.
@@ -485,6 +486,20 @@ It runs your own `brew`, so Terminal and Sorvik always agree. Sorvik doesn't ins
 - **Upkeep**: delete old versions and downloads, remove unused packages, and run `brew doctor`.
 - Before it installs, updates or removes anything, Sorvik shows what Homebrew says it would do and waits for your OK.
 - Homebrew skips packages from taps you haven't trusted. They are listed with a **tap not trusted** mark.
+
+### Node
+
+**Node** in the sidebar (⇧⌘T) manages the global packages you installed with npm, yarn (version 1) and pnpm.
+It runs your own tools. Packages inside your projects are never touched.
+
+- **Installed**: every global package with its version, the tool and Node it belongs to, and a mark when it's installed twice.
+- **Updates**: update one, some or all. A new main version is marked as a **big update**. npm and corepack are part of
+  Node, so Sorvik leaves them alone.
+- **Find**: search the npm registry and choose which tool installs the package.
+- **Setup**: your Node versions, the tools and their folders, and the caches with a **Clean** button.
+- Sorvik shows the command before it runs and waits for your OK. For npm it also lists every change.
+- It looks in Homebrew, `/usr/local`, MacPorts, nvm, fnm, asdf and mise. Volta isn't supported.
+- Checking for updates and searching ask the npm registry (or the one in your `.npmrc`).
 
 ### Archives
 

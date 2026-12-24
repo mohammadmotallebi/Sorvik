@@ -134,6 +134,7 @@ public enum ProcessRunner {
     ///   - onStdoutLine: called for every non-empty stdout line as it arrives.
     ///   - collectStdout: set to false for very chatty tools when only `onStdoutLine` is needed.
     ///   - environment: replaces the child's environment when set.
+    ///   - currentDirectory: where the child runs. Sorvik's own is usually "/", which some tools can't write to.
     ///   - mergeStderr: sends stderr into stdout, for tools that report progress on stderr.
     ///   - stopsChildren: on cancel, also stops the programs the tool started (brew runs curl, make…).
     /// - Throws: `CancellationError` if the surrounding Task is cancelled (the child is terminated),
@@ -143,6 +144,7 @@ public enum ProcessRunner {
         _ arguments: [String],
         collectStdout: Bool = true,
         environment: [String: String]? = nil,
+        currentDirectory: URL? = nil,
         mergeStderr: Bool = false,
         stopsChildren: Bool = false,
         onStdoutLine: (@Sendable (String) async -> Void)? = nil
@@ -158,6 +160,7 @@ public enum ProcessRunner {
         process.standardOutput = outPipe
         process.standardError = mergeStderr ? outPipe : errPipe
         if let environment { process.environment = environment }
+        if let currentDirectory { process.currentDirectoryURL = currentDirectory }
 
         let box = ProcessBox(process, includesChildren: stopsChildren)
         let waiter = ExitWaiter()

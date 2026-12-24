@@ -15,7 +15,8 @@ struct HomebrewView: View {
                                   message: "Homebrew installs command-line tools and apps. Follow the steps on brew.sh, then come back here.",
                                   buttonTitle: "Open brew.sh", action: { NSWorkspace.shared.open(URL(string: "https://brew.sh")!) })
             } else if model.report != nil {
-                if model.running != nil || model.result != nil { BrewActivity(model: model) }
+                ToolActivityCard(runningTitle: model.running?.runningTitle, result: model.result, output: model.output,
+                                 stop: { model.stop() }, done: { model.clearResult() }, openTerminal: { model.copyAndOpenTerminal($0) })
                 Picker("Show", selection: $model.tab) {
                     ForEach(HomebrewModel.Tab.allCases) { Text(title($0, model)).tag($0) }
                 }
@@ -82,62 +83,6 @@ struct HomebrewView: View {
             .help("Read the list again")
             .disabled(model.isLoading || model.running != nil)
         }
-    }
-}
-
-// MARK: - Running action
-
-private struct BrewActivity: View {
-    let model: HomebrewModel
-
-    private var color: Color {
-        switch model.result?.kind {
-        case .ok: .green
-        case .note: .blue
-        case .failed: .orange
-        case nil: .secondary
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                if let running = model.running {
-                    ProgressView().controlSize(.small)
-                    Text(running.runningTitle + "…").font(.callout.weight(.semibold))
-                } else if let result = model.result {
-                    Image(systemName: result.kind == .ok ? "checkmark.circle.fill" : result.kind == .note ? "info.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(color)
-                    // no fixedSize here: outside a scroll view it can push the window content off the top
-                    Text(result.text).font(.callout.weight(.semibold)).lineLimit(1...4).help(result.text)
-                }
-                Spacer()
-                if model.running != nil {
-                    Button("Stop") { model.stop() }.buttonStyle(.glass)
-                } else {
-                    if let command = model.result?.command {
-                        Button("Copy and Open Terminal") { model.copyAndOpenTerminal(command) }
-                            .buttonStyle(.glass)
-                            .help("Copies “\(command)”. Paste it in Terminal and press Return.")
-                    }
-                    Button("Done") { model.clearResult() }.buttonStyle(.glass)
-                }
-            }
-            if !model.output.isEmpty {
-                CodeBox {
-                    ScrollView {
-                        Text(model.output.suffix(200).joined(separator: "\n"))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(height: 120)
-                    .defaultScrollAnchor(.bottom)
-                }
-            }
-        }
-        .padding(14)
-        .glassCard(tint: model.result == nil ? nil : color, radius: 16)
-        .padding([.horizontal, .top], 12)
     }
 }
 
@@ -296,7 +241,7 @@ private struct ServiceRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(service.name).font(.body.weight(.medium))
-                    if service.runsAsRoot { BrewBadge(text: "runs as root", color: .orange) }
+                    if service.runsAsRoot { TextBadge(text: "runs as root", color: .orange) }
                 }
                 Text(statusText).font(.caption).foregroundStyle(.secondary)
             }
@@ -364,20 +309,6 @@ private struct UpkeepTab: View {
 
 // MARK: - Rows
 
-private struct BrewBadge: View {
-    let text: String
-    let color: Color
-
-    var body: some View {
-        Text(text)
-            .font(.caption.weight(.medium))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(color.opacity(0.15), in: Capsule())
-            .foregroundStyle(color)
-    }
-}
-
 private struct BrewRow: View {
     let package: BrewPackage
     let model: HomebrewModel
@@ -395,9 +326,9 @@ private struct BrewRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(package.displayName ?? package.name).font(.body.weight(.medium))
-                    if package.isPinned { BrewBadge(text: "held", color: .purple) }
-                    if package.isDeprecated { BrewBadge(text: "no longer supported", color: .orange) }
-                    if package.isIgnored { BrewBadge(text: "tap not trusted", color: .orange) }
+                    if package.isPinned { TextBadge(text: "held", color: .purple) }
+                    if package.isDeprecated { TextBadge(text: "no longer supported", color: .orange) }
+                    if package.isIgnored { TextBadge(text: "tap not trusted", color: .orange) }
                 }
                 Text(package.isIgnored ? "Homebrew ignores this one until you trust where it came from." : package.summary ?? package.name)
                     .font(.caption)

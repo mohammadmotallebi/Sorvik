@@ -17,14 +17,6 @@ final class HomebrewModel {
         var id: String { rawValue }
     }
 
-    struct Result {
-        enum Kind { case ok, note, failed }
-        let kind: Kind
-        let text: String
-        /// Set when the user has to run it in Terminal.
-        var command: String?
-    }
-
     /// An action waiting for the user's OK, with brew's own list of what it would do.
     struct Pending: Identifiable {
         let id = UUID()
@@ -56,7 +48,7 @@ final class HomebrewModel {
     var details: BrewPackage?
     private(set) var running: BrewAction?
     private(set) var output: [String] = []
-    private(set) var result: Result?
+    private(set) var result: ToolResult?
 
     @ObservationIgnored private var reloadAgain = false
     @ObservationIgnored var packagesChanged: (() -> Void)?
@@ -187,14 +179,14 @@ final class HomebrewModel {
                 let clean = try await brew.perform(action) { line in
                     await MainActor.run { [weak self] in self?.add(line) }
                 }
-                result = clean ? Result(kind: .ok, text: action.doneTitle)
-                    : Result(kind: .note, text: "brew doctor has some notes. If everything works, you can ignore them.")
+                result = clean ? ToolResult(kind: .ok, text: action.doneTitle)
+                    : ToolResult(kind: .note, text: "brew doctor has some notes. If everything works, you can ignore them.")
             } catch is CancellationError {
-                result = Result(kind: .note, text: "Stopped. If a package is half done, run the same action again.")
+                result = ToolResult(kind: .note, text: "Stopped. If a package is half done, run the same action again.")
             } catch BrewError.needsPassword(let command) {
-                result = Result(kind: .note, text: BrewError.needsPassword(command: command).localizedDescription, command: command)
+                result = ToolResult(kind: .note, text: BrewError.needsPassword(command: command).localizedDescription, command: command)
             } catch {
-                result = Result(kind: .failed, text: error.localizedDescription)
+                result = ToolResult(kind: .failed, text: error.localizedDescription)
             }
             if let result { FileLogger.shared.info("Homebrew: \(result.text)") }
             running = nil
@@ -222,14 +214,12 @@ final class HomebrewModel {
     // MARK: Small helpers
 
     func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        TerminalHelp.copy(text)
     }
 
     /// Copies the command and opens Terminal, so the user pastes and runs it themselves.
     func copyAndOpenTerminal(_ command: String) {
-        copy(command)
-        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"))
+        TerminalHelp.copyAndOpen(command)
     }
 
     func reveal(_ package: BrewPackage) {

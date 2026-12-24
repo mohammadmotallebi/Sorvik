@@ -91,6 +91,12 @@ struct SorvikApp: App {
                 }
                 .keyboardShortcut("h", modifiers: [.command, .shift])
                 .disabled(state.homebrew.isLoading || state.homebrew.running != nil)
+                Button("Show Node Packages") {
+                    state.selectedSection = .node
+                    state.node.refresh()
+                }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+                .disabled(state.node.isLoading || state.node.running != nil)
                 Button("Check Security Settings") {
                     state.selectedSection = .security
                     state.security.refresh()
@@ -202,12 +208,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         FinderRequests.shared.send(.open(urls))
     }
 
-    /// Quitting stops brew too, which can leave a package half installed.
+    /// Quitting stops brew and npm too, which can leave a package half installed.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let task = HomebrewModel.runningTitle else { return .terminateNow }
+        let tasks = [HomebrewModel.runningTitle, NodeModel.runningTitle].compactMap { $0 }
+        guard !tasks.isEmpty else { return .terminateNow }
         let alert = NSAlert()
-        alert.messageText = "Homebrew is still working"
-        alert.informativeText = "\(task). If you quit now, it stops and a package may be left half done."
+        alert.messageText = "Sorvik is still working"
+        alert.informativeText = "\(tasks.joined(separator: ". ")). If you quit now, it stops and a package may be left half done."
         alert.addButton(withTitle: "Keep Sorvik Open")
         alert.addButton(withTitle: "Quit Anyway")
         // with only the menu bar icon showing, it would open behind other windows

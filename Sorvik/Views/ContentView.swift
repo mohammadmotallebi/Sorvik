@@ -41,6 +41,8 @@ struct ContentView: View {
                         .tag(AppSection.archives)
                     SidebarRow(title: "Homebrew", symbol: "mug.fill", color: .orange)
                         .tag(AppSection.homebrew)
+                    SidebarRow(title: "Node", symbol: "hexagon.fill", color: .green)
+                        .tag(AppSection.node)
                 }
                 Section("Records") {
                     SidebarRow(title: "History", symbol: "clock.fill", color: .gray)
@@ -69,6 +71,7 @@ struct ContentView: View {
                 case .drives: DrivesView()
                 case .archives: ArchivesView()
                 case .homebrew: HomebrewView()
+                case .node: NodeView()
                 case .security: SecurityView()
                 case .privacy: PrivacyView()
                 case .network: NetworkView()
@@ -102,7 +105,7 @@ struct ContentView: View {
                     return true
                 }
                 // These sections have nothing to drop onto.
-                if [.security, .privacy, .network, .battery, .monitor, .system, .drives, .homebrew, .quarantine].contains(state.selectedSection) { return false }
+                if [.security, .privacy, .network, .battery, .monitor, .system, .drives, .homebrew, .node, .quarantine].contains(state.selectedSection) { return false }
                 guard !state.isScanning else { return false }
                 state.scan(urls: urls)
                 return true
