@@ -2,7 +2,7 @@
 
 All notable changes to Sorvik (called MacScan up to 1.3) are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.8] - 2026-12-26
 
 ### New
 - **Ports** section (⇧⌘O): see which program is using a port, check if a port is free, and stop the program
